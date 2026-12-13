@@ -1221,8 +1221,11 @@ async function startServer() {
 
     app.use(express.static(distPath, { index: false }));
 
-    // SPA fallback (termasuk /sso-callback) dengan header anti-cache pada index.html
-    app.get('*', (_req: Request, res: Response) => {
+    // SPA fallback (hanya rute non-/api, termasuk /sso-callback) dengan header anti-cache pada index.html
+    app.get('*', (req: Request, res: Response) => {
+      if (req.path.startsWith('/api/')) {
+        return res.status(404).json({ error: 'Endpoint API tidak ditemukan.' });
+      }
       res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
       res.sendFile(indexHtmlPath);
     });
