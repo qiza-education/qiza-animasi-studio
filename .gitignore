@@ -4,6 +4,9 @@ dist/
 coverage/
 .DS_Store
 *.log
-.env*
+*.db
+*.sqlite
+.env
+.env.*
 !.env.example
 .neon

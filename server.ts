@@ -29,7 +29,7 @@ const SESSION_SECRET =
   (IS_PRODUCTION
     ? crypto.randomBytes(32).toString('hex')
     : 'dev-qiza-animasi-local-hmac-secret');
-const DEV_BYPASS_SSO = process.env.DEV_BYPASS_SSO === 'true';
+const DEV_BYPASS_SSO = !IS_PRODUCTION && process.env.DEV_BYPASS_SSO === 'true';
 
 const SESSION_COOKIE_NAME = 'qiza_animasi_session';
 const SESSION_TTL_MS = 12 * 60 * 60 * 1000; // 12 jam
@@ -214,7 +214,7 @@ function setSessionCookie(res: Response, signedToken: string): void {
   res.cookie(SESSION_COOKIE_NAME, signedToken, {
     httpOnly: true,
     secure: IS_PRODUCTION,
-    sameSite: IS_PRODUCTION ? 'none' : 'lax',
+    sameSite: 'lax',
     maxAge: SESSION_TTL_MS,
     path: '/'
   });
@@ -224,7 +224,7 @@ function clearSessionCookie(res: Response): void {
   res.clearCookie(SESSION_COOKIE_NAME, {
     httpOnly: true,
     secure: IS_PRODUCTION,
-    sameSite: IS_PRODUCTION ? 'none' : 'lax',
+    sameSite: 'lax',
     path: '/'
   });
 }
@@ -262,6 +262,40 @@ function isValidUuid(value: unknown): value is string {
 // ==========================================
 const app = express();
 app.set('trust proxy', 1);
+
+const ALLOWED_CORS_ORIGINS = new Set<string>([
+  'https://animasi.qiza.my.id',
+  'https://qiza.my.id',
+  ...(!IS_PRODUCTION ? ['http://localhost:3000'] : [])
+]);
+
+app.use((req: Request, res: Response, next: NextFunction) => {
+  const origin = req.headers.origin;
+  if (!origin) {
+    return next();
+  }
+
+  if (ALLOWED_CORS_ORIGINS.has(origin)) {
+    res.setHeader('Access-Control-Allow-Origin', origin);
+    res.setHeader('Vary', 'Origin');
+    res.setHeader('Access-Control-Allow-Credentials', 'true');
+    res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS');
+    res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
+    if (req.method === 'OPTIONS') {
+      return res.sendStatus(204);
+    }
+    return next();
+  }
+
+  if (req.path.startsWith('/api/')) {
+    return res.status(403).json({
+      error: 'Origin tidak diizinkan oleh kebijakan CORS.'
+    });
+  }
+
+  return next();
+});
+
 app.use(express.json({ limit: '10mb' }));
 
 // Health check (memverifikasi koneksi live ke Neon PostgreSQL)
