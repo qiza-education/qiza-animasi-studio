@@ -1,0 +1,25 @@
+services:
+  - type: web
+    name: qiza-animasi-ai
+    runtime: node
+    plan: free
+    buildCommand: npm install && npm run build
+    startCommand: npm start
+    healthCheckPath: /api/health
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: NODE_VERSION
+        value: "22"
+      - key: QIZA_PORTAL_URL
+        value: https://qiza.my.id
+      - key: SESSION_SECRET
+        generateValue: true
+      - key: DATABASE_URL
+        sync: false
+      - key: KEEPS_API_URL
+        sync: false
+      - key: KEEPS_API_KEY
+        sync: false
+      - key: DEV_BYPASS_SSO
+        value: "false"

@@ -1,0 +1,171 @@
+/**
+ * @license
+ * SPDX-License-Identifier: Apache-2.0
+ * KEEPS & KIDS AI ANIMATION STUDIO - 5-STEP WIZARD CONTROLLER
+ * File: src/components/AnimationWizard.tsx
+ */
+
+import React, { useState } from 'react';
+import {
+  AnimationProject,
+  CharacterBible,
+  EpisodeSceneCount,
+  ProductionMode,
+  ProjectSceneRecord,
+  VideoAspectRatio,
+  VideoDuration
+} from '../types';
+import { Step1Idea } from './wizard/Step1Idea';
+import { Step2StyleCards } from './wizard/Step2StyleCards';
+import { Step3VoiceCards } from './wizard/Step3VoiceCards';
+import { Step4FormatDuration } from './wizard/Step4FormatDuration';
+import { Step5DirectorRender } from './wizard/Step5DirectorRender';
+import { WizardProgress, WizardStep } from './wizard/WizardProgress';
+
+interface AnimationWizardProps {
+  activeProjectId?: string;
+  activeProjectTitle: string;
+  existingScenes: ProjectSceneRecord[];
+  totalCreditsSpent: number;
+  sceneNumber: number;
+  previousCharacterBible: CharacterBible;
+  onChangeCharacterBible: (bible: CharacterBible) => void;
+  onResetProjectSession: () => void;
+  onProjectSaved: (project: AnimationProject) => void;
+  onContinueNextScene: (nextBible: CharacterBible) => void;
+  onSessionExpired: (message: string) => void;
+}
+
+export const AnimationWizard: React.FC<AnimationWizardProps> = ({
+  activeProjectId,
+  activeProjectTitle,
+  existingScenes,
+  totalCreditsSpent,
+  sceneNumber,
+  previousCharacterBible,
+  onChangeCharacterBible,
+  onResetProjectSession,
+  onProjectSaved,
+  onContinueNextScene,
+  onSessionExpired
+}) => {
+  const [step, setStep] = useState<WizardStep>(1);
+  const [maxVisitedStep, setMaxVisitedStep] = useState<WizardStep>(1);
+
+  const [idea, setIdea] = useState('');
+  const [mood, setMood] = useState('Ceria & Lucu');
+  const [style, setStyle] = useState('3D Pixar Cartoon');
+  const [voice, setVoice] = useState('Anak Indonesia Ceria');
+  const [aspectRatio, setAspectRatio] = useState<VideoAspectRatio>('landscape');
+  const [duration, setDuration] = useState<VideoDuration>(4);
+  const [productionMode, setProductionMode] = useState<ProductionMode>('single');
+  const [episodeSceneCount, setEpisodeSceneCount] = useState<EpisodeSceneCount>(3);
+  const [step5RunKey, setStep5RunKey] = useState(0);
+
+  const goToStep = (next: WizardStep) => {
+    setStep(next);
+    if (next > maxVisitedStep) {
+      setMaxVisitedStep(next);
+    }
+    if (next === 5) {
+      setStep5RunKey((k) => k + 1);
+    }
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  const handleContinue = (nextBible: CharacterBible) => {
+    onContinueNextScene(nextBible);
+    setIdea('');
+    setStep(1);
+    setMaxVisitedStep(1);
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  const handleResetCharacter = () => {
+    onChangeCharacterBible(null);
+    onResetProjectSession();
+  };
+
+  return (
+    <div className="space-y-6">
+      <WizardProgress
+        currentStep={step}
+        maxVisitedStep={maxVisitedStep}
+        onSelectStep={(s) => goToStep(s)}
+      />
+
+      {step === 1 && (
+        <Step1Idea
+          idea={idea}
+          mood={mood}
+          sceneNumber={sceneNumber}
+          previousCharacterBible={previousCharacterBible}
+          onChangeIdea={setIdea}
+          onChangeMood={setMood}
+          onResetCharacter={handleResetCharacter}
+          onNext={() => goToStep(2)}
+        />
+      )}
+
+      {step === 2 && (
+        <Step2StyleCards
+          selectedStyle={style}
+          onSelectStyle={setStyle}
+          onBack={() => goToStep(1)}
+          onNext={() => goToStep(3)}
+        />
+      )}
+
+      {step === 3 && (
+        <Step3VoiceCards
+          selectedVoice={voice}
+          onSelectVoice={setVoice}
+          onBack={() => goToStep(2)}
+          onNext={() => goToStep(4)}
+        />
+      )}
+
+      {step === 4 && (
+        <Step4FormatDuration
+          productionMode={productionMode}
+          episodeSceneCount={episodeSceneCount}
+          aspectRatio={aspectRatio}
+          duration={duration}
+          onChangeProductionMode={(m) => {
+            setProductionMode(m);
+            if (m === 'episode') setDuration(4);
+          }}
+          onChangeEpisodeSceneCount={setEpisodeSceneCount}
+          onChangeAspectRatio={setAspectRatio}
+          onChangeDuration={setDuration}
+          onBack={() => goToStep(3)}
+          onNext={() => goToStep(5)}
+        />
+      )}
+
+      {step === 5 && (
+        <Step5DirectorRender
+          key={step5RunKey}
+          productionMode={productionMode}
+          episodeSceneCount={episodeSceneCount}
+          idea={idea}
+          style={style}
+          voice={voice}
+          mood={mood}
+          duration={duration}
+          aspectRatio={aspectRatio}
+          sceneNumber={sceneNumber}
+          previousCharacterBible={previousCharacterBible}
+          activeProjectId={activeProjectId}
+          activeProjectTitle={activeProjectTitle}
+          existingScenes={existingScenes}
+          totalCreditsSpent={totalCreditsSpent}
+          onBackToStep={(target) => goToStep(target)}
+          onProjectSaved={onProjectSaved}
+          onContinueNextScene={handleContinue}
+          onSessionExpired={onSessionExpired}
+        />
+      )}
+    </div>
+  );
+};

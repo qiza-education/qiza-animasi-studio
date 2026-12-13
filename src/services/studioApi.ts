@@ -1,0 +1,472 @@
+/**
+ * @license
+ * SPDX-License-Identifier: Apache-2.0
+ * KEEPS & KIDS AI ANIMATION STUDIO - SECURE FRONTEND API CLIENT
+ * File: src/services/studioApi.ts
+ *
+ * Seluruh panggilan menuju server Express lokal (/api/sso/*, /api/studio/*, /api/projects/*).
+ * Tidak pernah menyimpan atau mengirim KEEPS_API_KEY di browser.
+ */
+
+import {
+  AnimationProject,
+  EnhanceEpisodePayload,
+  EnhanceEpisodeResponse,
+  EnhancePromptPayload,
+  EnhancePromptResponse,
+  EpisodeStoryboardScene,
+  ProjectSceneRecord,
+  SsoStatusResponse,
+  Storyboard,
+  StudioJob,
+  StudioJobStatus
+} from '../types';
+
+const SESSION_STORAGE_KEY = 'qiza_animasi_session_token';
+
+export class SessionExpiredError extends Error {
+  code: string;
+  constructor(message: string, code = 'SSO_TOKEN_EXPIRED') {
+    super(message);
+    this.name = 'SessionExpiredError';
+    this.code = code;
+  }
+}
+
+export function toSafeString(value: unknown, fallback = ''): string {
+  if (typeof value === 'string') return value;
+  if (typeof value === 'number' || typeof value === 'boolean') return String(value);
+  if (value && typeof value === 'object') {
+    const obj = value as Record<string, unknown>;
+    if (typeof obj.message === 'string') return obj.message;
+    if (typeof obj.error === 'string') return obj.error;
+    if (typeof obj.detail === 'string') return obj.detail;
+    if (typeof obj.reason === 'string') return obj.reason;
+    try {
+      return JSON.stringify(value);
+    } catch {
+      return fallback;
+    }
+  }
+  return fallback;
+}
+
+function normalizeJobStatus(rawStatus: unknown): StudioJobStatus {
+  const s = toSafeString(rawStatus, 'queued').toLowerCase().trim();
+  if (
+    s === 'queued' ||
+    s === 'processing' ||
+    s === 'completed' ||
+    s === 'failed' ||
+    s === 'cancelled' ||
+    s === 'canceled'
+  ) {
+    return s;
+  }
+  if (s === 'pending' || s === 'waiting') return 'queued';
+  if (s === 'running' || s === 'in_progress') return 'processing';
+  if (s === 'done' || s === 'succeeded' || s === 'success') return 'completed';
+  if (s === 'error') return 'failed';
+  return 'queued';
+}
+
+export function normalizeStudioJob(raw: unknown): StudioJob {
+  const root = (raw && typeof raw === 'object' ? raw : {}) as Record<string, any>;
+  const candidate = (
+    root.job && typeof root.job === 'object'
+      ? root.job
+      : root.data && typeof root.data === 'object' && root.data.job
+      ? root.data.job
+      : root.data && typeof root.data === 'object' && root.data.id
+      ? root.data
+      : root
+  ) as Record<string, any>;
+
+  const id = toSafeString(candidate.id ?? candidate.jobId ?? candidate._id).trim();
+  if (!id) {
+    throw new Error('Server studio tidak mengembalikan ID antrean video yang valid.');
+  }
+
+  const rawProgress = candidate.progress;
+  const progress =
+    typeof rawProgress === 'number'
+      ? rawProgress
+      : rawProgress && typeof rawProgress === 'object' && typeof rawProgress.percent === 'number'
+      ? rawProgress.percent
+      : undefined;
+
+  const rawResult =
+    candidate.result && typeof candidate.result === 'object'
+      ? (candidate.result as Record<string, any>)
+      : undefined;
+  const videoPath = toSafeString(
+    rawResult?.videoPath ??
+      rawResult?.video_path ??
+      rawResult?.url ??
+      candidate.videoPath ??
+      candidate.video_path
+  ).trim();
+
+  const errorText = candidate.error ? toSafeString(candidate.error) : undefined;
+
+  return {
+    ...candidate,
+    id,
+    status: normalizeJobStatus(candidate.status),
+    progress,
+    error: errorText,
+    result: videoPath
+      ? { ...(rawResult || {}), videoPath }
+      : rawResult
+      ? { ...rawResult, videoPath: '' }
+      : undefined
+  };
+}
+
+function normalizeStoryboard(raw: unknown): Storyboard {
+  const sb = (raw && typeof raw === 'object' ? raw : {}) as Record<string, any>;
+  const rawAudio =
+    sb.audio && typeof sb.audio === 'object' ? (sb.audio as Record<string, any>) : undefined;
+
+  return {
+    safety_passed: sb.safety_passed !== false,
+    safety_reason: sb.safety_reason ? toSafeString(sb.safety_reason) : undefined,
+    production_mode: sb.production_mode === 'episode' ? 'episode' : 'single',
+    title: sb.title ? toSafeString(sb.title) : undefined,
+    visual_style: sb.visual_style ? toSafeString(sb.visual_style) : undefined,
+    camera: sb.camera ? toSafeString(sb.camera) : undefined,
+    action: sb.action ? toSafeString(sb.action) : undefined,
+    world_setting: sb.world_setting ? toSafeString(sb.world_setting) : undefined,
+    audio: rawAudio
+      ? {
+          voice_type: rawAudio.voice_type ? toSafeString(rawAudio.voice_type) : undefined,
+          dialogue: rawAudio.dialogue ? toSafeString(rawAudio.dialogue) : undefined,
+          sfx_and_music: rawAudio.sfx_and_music
+            ? toSafeString(rawAudio.sfx_and_music)
+            : undefined
+        }
+      : undefined,
+    compiled_veo_prompt: sb.compiled_veo_prompt
+      ? toSafeString(sb.compiled_veo_prompt)
+      : undefined,
+    character_bible: sb.character_bible ?? null
+  };
+}
+
+export function getStoredSessionToken(): string {
+  return sessionStorage.getItem(SESSION_STORAGE_KEY) || '';
+}
+
+export function setStoredSessionToken(token?: string): void {
+  if (token) {
+    sessionStorage.setItem(SESSION_STORAGE_KEY, token);
+  }
+}
+
+export function clearStoredSessionToken(): void {
+  sessionStorage.removeItem(SESSION_STORAGE_KEY);
+}
+
+function buildHeaders(extra?: Record<string, string>): HeadersInit {
+  const token = getStoredSessionToken();
+  return {
+    ...(token ? { Authorization: `Bearer ${token}` } : {}),
+    ...(extra || {})
+  };
+}
+
+async function handleJsonResponse<T>(res: Response, fallbackMsg: string): Promise<T> {
+  const text = await res.text();
+  let data: any = {};
+  try {
+    data = text ? JSON.parse(text) : {};
+  } catch {
+    data = {};
+  }
+
+  if (res.status === 401) {
+    clearStoredSessionToken();
+    throw new SessionExpiredError(
+      toSafeString(
+        data?.error ?? data?.message,
+        'Sesi belajarmu sudah berakhir. Yuk masuk lagi lewat Kelas Qiza!'
+      ),
+      toSafeString(data?.code, 'SSO_TOKEN_EXPIRED')
+    );
+  }
+
+  if (!res.ok) {
+    const errMessage = toSafeString(
+      data?.error ?? data?.message ?? data?.detail,
+      `${fallbackMsg} (HTTP ${res.status})`
+    );
+    throw new Error(errMessage || `${fallbackMsg} (HTTP ${res.status})`);
+  }
+
+  return data as T;
+}
+
+// ==========================================
+// 1. SSO AUTHENTICATION
+// ==========================================
+export async function validateSsoToken(token: string): Promise<SsoStatusResponse> {
+  const res = await fetch('/api/sso/validate', {
+    method: 'POST',
+    credentials: 'include',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ token })
+  });
+  const data = await handleJsonResponse<SsoStatusResponse>(
+    res,
+    'Gagal memverifikasi tiket masuk Kelas Qiza'
+  );
+  if (data.sessionToken) {
+    setStoredSessionToken(data.sessionToken);
+  }
+  return data;
+}
+
+export async function fetchCurrentSsoSession(): Promise<SsoStatusResponse> {
+  const res = await fetch('/api/sso/me', {
+    method: 'GET',
+    credentials: 'include',
+    headers: buildHeaders()
+  });
+  const data = await handleJsonResponse<SsoStatusResponse>(
+    res,
+    'Sesi siswa belum aktif'
+  );
+  if (data.sessionToken) {
+    setStoredSessionToken(data.sessionToken);
+  }
+  return data;
+}
+
+export async function logoutSsoSession(): Promise<void> {
+  try {
+    await fetch('/api/sso/logout', {
+      method: 'POST',
+      credentials: 'include',
+      headers: buildHeaders()
+    });
+  } finally {
+    clearStoredSessionToken();
+  }
+}
+
+// ==========================================
+// 2. STUDIO VIDEO AI PROXY (/api/studio/*)
+// ==========================================
+export async function enhanceStudioPrompt(
+  payload: EnhancePromptPayload
+): Promise<EnhancePromptResponse> {
+  const res = await fetch('/api/studio/prompts/enhance', {
+    method: 'POST',
+    credentials: 'include',
+    headers: buildHeaders({ 'Content-Type': 'application/json' }),
+    body: JSON.stringify({
+      ...payload,
+      mode: payload.mode || 'single'
+    })
+  });
+  const raw = await handleJsonResponse<Record<string, any>>(
+    res,
+    'Gagal menghubungi Sutradara AI'
+  );
+  return {
+    storyboard: normalizeStoryboard(raw.storyboard ?? raw),
+    recommendedModel: toSafeString(raw.recommendedModel),
+    meta: raw.meta && typeof raw.meta === 'object' ? raw.meta : undefined
+  };
+}
+
+export async function enhanceEpisodeStoryboard(
+  payload: EnhanceEpisodePayload
+): Promise<EnhanceEpisodeResponse> {
+  const res = await fetch('/api/studio/episodes/storyboard', {
+    method: 'POST',
+    credentials: 'include',
+    headers: buildHeaders({ 'Content-Type': 'application/json' }),
+    body: JSON.stringify(payload)
+  });
+  const raw = await handleJsonResponse<Record<string, any>>(
+    res,
+    'Gagal menyusun naskah episode dengan Sutradara AI'
+  );
+
+  const fallbackModel = `veo-3.1-lite-${payload.duration}s-${payload.aspectRatio}`;
+  const rawScenes = Array.isArray(raw.scenes) ? raw.scenes : [];
+  const normalizedScenes: EpisodeStoryboardScene[] = rawScenes.map((item: any, idx: number) => ({
+    sceneNumber:
+      typeof item?.sceneNumber === 'number' && item.sceneNumber > 0
+        ? item.sceneNumber
+        : idx + 1,
+    actLabel: toSafeString(item?.actLabel, `Adegan ${idx + 1}`),
+    shotType: item?.shotType ? toSafeString(item.shotType) : undefined,
+    storyboard: normalizeStoryboard(item?.storyboard ?? item),
+    recommendedModel:
+      toSafeString(item?.recommendedModel).trim() ||
+      toSafeString(raw.recommendedModel).trim() ||
+      fallbackModel
+  }));
+
+  return {
+    title: toSafeString(raw.title, 'Episode Petualangan Animasi'),
+    safety_passed: raw.safety_passed !== false,
+    safety_reason: raw.safety_reason ? toSafeString(raw.safety_reason) : undefined,
+    character_bible: raw.character_bible ?? null,
+    world_setting: raw.world_setting ? toSafeString(raw.world_setting) : undefined,
+    recommendedModel: toSafeString(raw.recommendedModel).trim() || fallbackModel,
+    scenes: normalizedScenes
+  };
+}
+
+export async function createStudioJob(
+  prompt: string,
+  model: string
+): Promise<{ job: StudioJob }> {
+  const res = await fetch('/api/studio/jobs', {
+    method: 'POST',
+    credentials: 'include',
+    headers: buildHeaders({ 'Content-Type': 'application/json' }),
+    body: JSON.stringify({ prompt, model })
+  });
+  const raw = await handleJsonResponse<unknown>(
+    res,
+    'Gagal memulai pembuatan video animasi'
+  );
+  return { job: normalizeStudioJob(raw) };
+}
+
+export async function getStudioJobStatus(jobId: string): Promise<{ job: StudioJob }> {
+  const res = await fetch(`/api/studio/jobs/${encodeURIComponent(jobId)}`, {
+    method: 'GET',
+    credentials: 'include',
+    headers: buildHeaders()
+  });
+  const raw = await handleJsonResponse<unknown>(
+    res,
+    'Gagal memeriksa status antrean video'
+  );
+  return { job: normalizeStudioJob(raw) };
+}
+
+export async function cancelStudioJob(jobId: string): Promise<void> {
+  const res = await fetch(`/api/studio/jobs/${encodeURIComponent(jobId)}`, {
+    method: 'DELETE',
+    credentials: 'include',
+    headers: buildHeaders()
+  });
+  await handleJsonResponse<Record<string, unknown>>(
+    res,
+    'Gagal membatalkan antrean video'
+  );
+}
+
+export function extractVideoFileName(videoPathOrName: string): string {
+  const clean = videoPathOrName.split('?')[0].trim();
+  const parts = clean.split('/').filter(Boolean);
+  return parts[parts.length - 1] || clean;
+}
+
+export async function fetchProtectedStudioVideo(
+  videoPathOrName: string,
+  signal?: AbortSignal
+): Promise<{ objectUrl: string; blob: Blob; fileName: string }> {
+  const fileName = extractVideoFileName(videoPathOrName);
+  const res = await fetch(`/api/studio/videos/${encodeURIComponent(fileName)}`, {
+    method: 'GET',
+    credentials: 'include',
+    headers: buildHeaders(),
+    signal
+  });
+
+  if (res.status === 401) {
+    clearStoredSessionToken();
+    throw new SessionExpiredError(
+      'Sesi belajarmu sudah berakhir saat memuat video. Silakan masuk ulang di Kelas Qiza.'
+    );
+  }
+
+  if (!res.ok) {
+    const errText = await res.text().catch(() => '');
+    let parsedMsg = '';
+    try {
+      const parsed = JSON.parse(errText);
+      parsedMsg = toSafeString(parsed?.error ?? parsed?.message);
+    } catch {
+      parsedMsg = '';
+    }
+    throw new Error(parsedMsg || `Gagal memuat video dari studio (HTTP ${res.status})`);
+  }
+
+  const blob = await res.blob();
+  const objectUrl = URL.createObjectURL(blob);
+  return { objectUrl, blob, fileName };
+}
+
+export async function mergeStudioVideos(
+  fileNames: string[]
+): Promise<{ videoPath?: string; fileName?: string; job?: StudioJob }> {
+  const res = await fetch('/api/studio/videos/merge', {
+    method: 'POST',
+    credentials: 'include',
+    headers: buildHeaders({ 'Content-Type': 'application/json' }),
+    body: JSON.stringify({ fileNames })
+  });
+  const raw = await handleJsonResponse<Record<string, any>>(
+    res,
+    'Gagal menggabungkan adegan video'
+  );
+  return {
+    videoPath: raw.videoPath ? toSafeString(raw.videoPath) : undefined,
+    fileName: raw.fileName ? toSafeString(raw.fileName) : undefined,
+    job: raw.job ? normalizeStudioJob(raw.job) : undefined
+  };
+}
+
+// ==========================================
+// 3. GALERI PROYEK POSTGRESQL (/api/projects)
+// ==========================================
+export async function listProjects(): Promise<{
+  projects: AnimationProject[];
+  storageAvailable: boolean;
+}> {
+  const res = await fetch('/api/projects', {
+    method: 'GET',
+    credentials: 'include',
+    headers: buildHeaders()
+  });
+  return handleJsonResponse<{ projects: AnimationProject[]; storageAvailable: boolean }>(
+    res,
+    'Gagal memuat daftar karyamu'
+  );
+}
+
+export async function saveProject(payload: {
+  id?: string;
+  title: string;
+  character_bible: string | null;
+  scenes: ProjectSceneRecord[];
+  credits_spent: number;
+}): Promise<{ project: AnimationProject }> {
+  const res = await fetch('/api/projects', {
+    method: 'POST',
+    credentials: 'include',
+    headers: buildHeaders({ 'Content-Type': 'application/json' }),
+    body: JSON.stringify(payload)
+  });
+  return handleJsonResponse<{ project: AnimationProject }>(
+    res,
+    'Gagal menyimpan karya ke galeri'
+  );
+}
+
+export async function deleteProject(projectId: string): Promise<void> {
+  const res = await fetch(`/api/projects/${encodeURIComponent(projectId)}`, {
+    method: 'DELETE',
+    credentials: 'include',
+    headers: buildHeaders()
+  });
+  await handleJsonResponse<{ ok: boolean }>(res, 'Gagal menghapus karya');
+}
