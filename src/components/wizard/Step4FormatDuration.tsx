@@ -26,19 +26,16 @@ import {
 import {
   EpisodeSceneCount,
   ProductionMode,
-  VideoAspectRatio,
-  VideoDuration
+  VideoAspectRatio
 } from '../../types';
 
 interface Step4FormatDurationProps {
   productionMode: ProductionMode;
   episodeSceneCount: EpisodeSceneCount;
   aspectRatio: VideoAspectRatio;
-  duration: VideoDuration;
   onChangeProductionMode: (mode: ProductionMode) => void;
   onChangeEpisodeSceneCount: (count: EpisodeSceneCount) => void;
   onChangeAspectRatio: (ratio: VideoAspectRatio) => void;
-  onChangeDuration: (dur: VideoDuration) => void;
   onBack: () => void;
   onNext: () => void;
 }
@@ -65,43 +62,21 @@ const SCENE_COUNT_OPTIONS: {
   }
 ];
 
-const DURATION_OPTIONS: {
-  value: VideoDuration;
-  shortTitle: string;
-  desc: string;
-}[] = [
-  {
-    value: 4,
-    shortTitle: 'Adegan Kilat',
-    desc: 'Pas untuk aksi lucu singkat.'
-  },
-  {
-    value: 6,
-    shortTitle: 'Pas & Seru',
-    desc: 'Seimbang untuk dialog & aksi.'
-  },
-  {
-    value: 8,
-    shortTitle: 'Cerita Lengkap',
-    desc: 'Lebih panjang dan sinematik.'
-  }
-];
-
 export const Step4FormatDuration: React.FC<Step4FormatDurationProps> = ({
   productionMode,
   episodeSceneCount,
   aspectRatio,
-  duration,
   onChangeProductionMode,
   onChangeEpisodeSceneCount,
   onChangeAspectRatio,
-  onChangeDuration,
   onBack,
   onNext
 }) => {
   const isEpisode = productionMode === 'episode';
-  const totalEpisodeSeconds = episodeSceneCount * duration;
-  const totalEpisodeCredits = getEpisodeEstimatedCredits(episodeSceneCount, duration);
+  const sceneDuration = 8;
+  const totalEpisodeSeconds = episodeSceneCount * sceneDuration;
+  const singleCredits = getRenderVideoCreditCost(8);
+  const totalEpisodeCredits = getEpisodeEstimatedCredits(episodeSceneCount, 8);
 
   return (
     <div className="bg-white rounded-3xl p-5 sm:p-7 border-2 border-slate-200/80 shadow-sm space-y-6 animate-in fade-in duration-200">
@@ -139,7 +114,7 @@ export const Step4FormatDuration: React.FC<Step4FormatDurationProps> = ({
                 <span>Klip Tunggal (1 Adegan)</span>
               </div>
               <p className="text-xs text-slate-600 leading-snug">
-                Untuk video singkat 4, 6, atau 8 detik yang cepat dibuat.
+                Untuk 1 klip cerita sinematik berdurasi 8 detik penuh.
               </p>
             </div>
             {!isEpisode && (
@@ -225,7 +200,7 @@ export const Step4FormatDuration: React.FC<Step4FormatDurationProps> = ({
               <span>
                 Total Durasi Episode:{' '}
                 <strong className="text-indigo-700 tabular-nums">
-                  {episodeSceneCount} adegan × {duration} detik = {totalEpisodeSeconds} detik
+                  {episodeSceneCount} adegan × {sceneDuration} detik = {totalEpisodeSeconds} detik
                 </strong>
               </span>
             </div>
@@ -321,48 +296,44 @@ export const Step4FormatDuration: React.FC<Step4FormatDurationProps> = ({
         </div>
       </div>
 
-      {/* Aligned Duration Segments */}
+      {/* Locked 8-Second Duration Info Card */}
       <div className="space-y-2.5 pt-2 border-t border-slate-100">
         <span className="text-xs font-extrabold uppercase tracking-wider text-slate-500 block">
-          {isEpisode ? '3. Durasi per Adegan' : '3. Durasi Klip Video'}
+          3. Durasi Video
         </span>
-        <div className="grid grid-cols-3 gap-2 sm:gap-4">
-          {DURATION_OPTIONS.map((opt) => {
-            const isSelected = duration === opt.value;
-            const creditCost = getRenderVideoCreditCost(opt.value);
-            return (
-              <button
-                key={opt.value}
-                type="button"
-                onClick={() => onChangeDuration(opt.value)}
-                className={`p-3 sm:p-4 rounded-2xl sm:rounded-3xl border-2 text-left transition-all cursor-pointer flex flex-col justify-between gap-2 ${
-                  isSelected
-                    ? 'border-amber-500 bg-amber-50/70 ring-4 ring-amber-100 shadow-sm'
-                    : 'border-slate-200 bg-slate-50/50 hover:bg-slate-50 hover:border-slate-300'
-                }`}
-              >
-                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-1.5">
-                  <div className="flex items-center gap-1 text-amber-600 font-extrabold text-xs sm:text-sm tabular-nums">
-                    <Clock className="w-3.5 h-3.5 shrink-0" />
-                    <span>{opt.value} Detik</span>
-                  </div>
-                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-white border border-amber-200 text-amber-900 text-[10px] sm:text-[11px] font-extrabold tabular-nums w-fit">
-                    <Coins className="w-3 h-3 text-amber-500 shrink-0" />
-                    <span>{formatCreditBadge(creditCost)}</span>
-                  </span>
-                </div>
+        <div className="p-4 sm:p-5 rounded-2xl sm:rounded-3xl border-2 border-amber-200 bg-amber-50/70 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex items-start gap-3">
+            <div className="w-10 h-10 rounded-2xl bg-amber-500 text-white flex items-center justify-center shrink-0">
+              <Clock className="w-5 h-5" />
+            </div>
+            <div className="space-y-0.5">
+              <h3 className="font-display text-sm sm:text-base font-bold text-slate-900">
+                {isEpisode ? 'Setiap Adegan Berdurasi 8 Detik' : 'Durasi Penuh 8 Detik'}
+              </h3>
+              <p className="text-xs sm:text-sm text-slate-700 font-medium leading-snug">
+                {isEpisode ? (
+                  <>
+                    Setiap adegan berdurasi <strong>8 detik</strong> · Total durasi film:{' '}
+                    <strong className="text-indigo-700 tabular-nums">
+                      {episodeSceneCount} adegan × 8 detik = {totalEpisodeSeconds} detik
+                    </strong>
+                    .
+                  </>
+                ) : (
+                  <>
+                    Setiap video animasi berdurasi <strong>8 detik</strong> penuh.
+                  </>
+                )}
+              </p>
+            </div>
+          </div>
 
-                <div>
-                  <h3 className="font-display text-xs sm:text-base font-bold text-slate-900">
-                    {opt.shortTitle}
-                  </h3>
-                  <p className="hidden sm:block text-xs text-slate-600 leading-snug mt-0.5">
-                    {opt.desc}
-                  </p>
-                </div>
-              </button>
-            );
-          })}
+          <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white border border-amber-200 text-amber-900 text-xs font-extrabold tabular-nums w-fit shrink-0">
+            <Coins className="w-3.5 h-3.5 text-amber-500 shrink-0" />
+            <span>
+              {formatCreditBadge(isEpisode ? totalEpisodeCredits : singleCredits)}
+            </span>
+          </span>
         </div>
       </div>
 

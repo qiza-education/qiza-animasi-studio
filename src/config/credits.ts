@@ -15,24 +15,17 @@ export const CREDIT_COSTS = {
   MERGE_SCENES: 0
 } as const;
 
-export function getRenderVideoCreditCost(duration: VideoDuration): number {
-  switch (duration) {
-    case 4:
-      return CREDIT_COSTS.RENDER_VIDEO_4S;
-    case 6:
-      return CREDIT_COSTS.RENDER_VIDEO_6S;
-    case 8:
-      return CREDIT_COSTS.RENDER_VIDEO_8S;
-  }
+export function getRenderVideoCreditCost(_duration: VideoDuration = 8): number {
+  return CREDIT_COSTS.RENDER_VIDEO_8S;
 }
 
 export function getEpisodeEstimatedCredits(
   sceneCount: EpisodeSceneCount,
-  duration: VideoDuration
+  _duration: VideoDuration = 8
 ): number {
   return (
     CREDIT_COSTS.ENHANCE_STORYBOARD * sceneCount +
-    getRenderVideoCreditCost(duration) * sceneCount +
+    getRenderVideoCreditCost(8) * sceneCount +
     CREDIT_COSTS.MERGE_SCENES
   );
 }

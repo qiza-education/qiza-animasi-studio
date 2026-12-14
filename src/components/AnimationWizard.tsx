@@ -57,7 +57,7 @@ export const AnimationWizard: React.FC<AnimationWizardProps> = ({
   const [style, setStyle] = useState('3D Pixar Cartoon');
   const [voice, setVoice] = useState('Anak Indonesia Ceria');
   const [aspectRatio, setAspectRatio] = useState<VideoAspectRatio>('landscape');
-  const [duration, setDuration] = useState<VideoDuration>(4);
+  const duration: VideoDuration = 8;
   const [productionMode, setProductionMode] = useState<ProductionMode>('single');
   const [episodeSceneCount, setEpisodeSceneCount] = useState<EpisodeSceneCount>(3);
   const [step5RunKey, setStep5RunKey] = useState(0);
@@ -130,14 +130,9 @@ export const AnimationWizard: React.FC<AnimationWizardProps> = ({
           productionMode={productionMode}
           episodeSceneCount={episodeSceneCount}
           aspectRatio={aspectRatio}
-          duration={duration}
-          onChangeProductionMode={(m) => {
-            setProductionMode(m);
-            if (m === 'episode') setDuration(4);
-          }}
+          onChangeProductionMode={setProductionMode}
           onChangeEpisodeSceneCount={setEpisodeSceneCount}
           onChangeAspectRatio={setAspectRatio}
-          onChangeDuration={setDuration}
           onBack={() => goToStep(3)}
           onNext={() => goToStep(5)}
         />

@@ -212,8 +212,11 @@ export const EpisodeDirectorRender: React.FC<EpisodeDirectorRenderProps> = ({
           actLabel: sc.actLabel,
           shotType: sc.shotType,
           storyboard: sc.storyboard,
-          recommendedModel:
-            sc.recommendedModel || `veo-3.1-lite-${duration}s-${aspectRatio}`,
+          recommendedModel: (
+            sc.recommendedModel || `veo-3.1-lite-8s-${aspectRatio}`
+          )
+            .replace(/veo-3\.1-fast/g, 'veo-3.1-lite')
+            .replace(/-[46]s-/g, '-8s-'),
           compiledPrompt: toSafeString(sc.storyboard?.compiled_veo_prompt),
           status: 'waiting'
         }))
@@ -365,9 +368,12 @@ export const EpisodeDirectorRender: React.FC<EpisodeDirectorRenderProps> = ({
         setActiveSceneIndex(i);
         updateSceneAt(i, { status: 'queued', progress: 5, error: undefined });
 
-        const modelToSend =
+        const modelToSend = (
           toSafeString(current.recommendedModel).trim() ||
-          `veo-3.1-lite-${duration}s-${aspectRatio}`;
+          `veo-3.1-lite-8s-${aspectRatio}`
+        )
+          .replace(/veo-3\.1-fast/g, 'veo-3.1-lite')
+          .replace(/-[46]s-/g, '-8s-');
 
         let createdJob;
         try {

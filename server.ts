@@ -655,19 +655,18 @@ app.post('/api/studio/prompts/enhance', requireQizaSession, async (req: Request,
 
   const body = req.body && typeof req.body === 'object' ? { ...req.body } : {};
   const mode: 'single' | 'episode' = body.mode === 'episode' ? 'episode' : 'single';
-  const rawDuration = Number(body.duration);
-  const duration: 4 | 6 | 8 = rawDuration === 6 ? 6 : rawDuration === 8 ? 8 : 4;
+  const duration = 8 as const;
   const aspectRatio: 'landscape' | 'portrait' =
     body.aspectRatio === 'portrait' ? 'portrait' : 'landscape';
   const style = String(body.style || '3D Pixar Cartoon');
   const voice = String(body.voice || 'Anak Indonesia Ceria');
   const mood = String(body.mood || 'Ceria & Lucu');
-  const fallbackModel = `veo-3.1-lite-${duration}s-${aspectRatio}`;
+  const fallbackModel = `veo-3.1-lite-8s-${aspectRatio}`;
 
   const rawIdea = String(body.idea || '').trim();
   const singleShotGuide =
     mode === 'single' && rawIdea
-      ? `${rawIdea} — Focus on one self-contained iconic moment with one clear complete action and one concise closing expression within ${duration} seconds.`
+      ? `${rawIdea} — Focus on one self-contained 8-second shot with smooth opening motion, clear core action, and a warm closing expression with natural dialogue.`
       : rawIdea;
 
   try {
@@ -676,6 +675,7 @@ app.post('/api/studio/prompts/enhance', requireQizaSession, async (req: Request,
       headers: buildKeepsHeaders({ 'Content-Type': 'application/json' }),
       body: JSON.stringify({
         ...body,
+        duration,
         mode,
         idea: singleShotGuide
       })
@@ -703,7 +703,10 @@ app.post('/api/studio/prompts/enhance', requireQizaSession, async (req: Request,
 
     const rawRecModel =
       typeof parsed.recommendedModel === 'string' && parsed.recommendedModel.trim()
-        ? parsed.recommendedModel.trim().replace(/veo-3\.1-fast/g, 'veo-3.1-lite')
+        ? parsed.recommendedModel
+            .trim()
+            .replace(/veo-3\.1-fast/g, 'veo-3.1-lite')
+            .replace(/-[46]s-/g, '-8s-')
         : fallbackModel;
 
     const charLock = formatBibleText(sb.character_bible ?? body.previousCharacterBible, rawIdea);
@@ -779,14 +782,13 @@ app.post('/api/studio/episodes/storyboard', requireQizaSession, async (req: Requ
 
   const rawCount = Number(req.body?.sceneCount);
   const sceneCount: 2 | 3 | 4 = rawCount === 2 ? 2 : rawCount === 4 ? 4 : 3;
-  const rawDuration = Number(req.body?.duration);
-  const duration: 4 | 6 | 8 = rawDuration === 6 ? 6 : rawDuration === 8 ? 8 : 4;
+  const duration = 8 as const;
   const aspectRatio: 'landscape' | 'portrait' =
     req.body?.aspectRatio === 'portrait' ? 'portrait' : 'landscape';
   const style = String(req.body?.style || '3D Pixar Cartoon');
   const voice = String(req.body?.voice || 'Anak Indonesia Ceria');
   const mood = String(req.body?.mood || 'Ceria & Lucu');
-  const recommendedModel = `veo-3.1-lite-${duration}s-${aspectRatio}`;
+  const recommendedModel = `veo-3.1-lite-8s-${aspectRatio}`;
 
   let baseSb: Record<string, any> = {};
   let runningBible: unknown = req.body?.previousCharacterBible ?? null;
@@ -882,10 +884,7 @@ app.post('/api/studio/episodes/storyboard', requireQizaSession, async (req: Requ
       shotType: 'Wide / Establishing Shot',
       camera: 'Wide establishing shot with a slow smooth dolly-in',
       continuityBridge: '',
-      action:
-        duration === 4
-          ? `The main character looks around with wide excited eyes and spots the spark of adventure from "${cleanProseFragment(rawIdea)}".`
-          : `The main character steps cheerfully into the scene, notices the exciting discovery from "${cleanProseFragment(rawIdea)}", and gestures forward with bright curiosity.`,
+      action: `The main character steps cheerfully into the scene, notices the exciting discovery from "${cleanProseFragment(rawIdea)}", and gestures forward with bright curiosity and expressive anticipation.`,
       dialogue: trimDialogueForDuration(openingDialogue, duration)
     };
 
@@ -895,10 +894,7 @@ app.post('/api/studio/episodes/storyboard', requireQizaSession, async (req: Requ
       camera: 'Dynamic eye-level medium tracking shot',
       continuityBridge:
         'Continuing seamlessly from the previous moment under the exact same lighting and environment,',
-      action:
-        duration === 4
-          ? `the character moves energetically forward to face the main playful obstacle in "${cleanProseFragment(rawIdea)}".`
-          : `the character darts forward through the same setting, reacts with determined surprise to a playful obstacle from "${cleanProseFragment(rawIdea)}", and leaps into action.`,
+      action: `the character darts forward through the same setting, reacts with determined surprise to a playful obstacle from "${cleanProseFragment(rawIdea)}", and leaps into energetic motion.`,
       dialogue: trimDialogueForDuration('Ayo kita lewati tantangan ini bersama!', duration)
     };
 
@@ -908,10 +904,7 @@ app.post('/api/studio/episodes/storyboard', requireQizaSession, async (req: Requ
       camera: 'Dynamic eye-level medium tracking shot',
       continuityBridge:
         'Following directly from the action of the previous shot without resetting the scene,',
-      action:
-        duration === 4
-          ? `the character finds a clever, joyful solution at the peak moment of "${cleanProseFragment(rawIdea)}".`
-          : `the character spots a clever clue, beams with confidence, and performs the decisive playful move that turns the tide in "${cleanProseFragment(rawIdea)}".`,
+      action: `the character spots a clever clue, beams with confidence, and performs the decisive playful move that turns the tide in "${cleanProseFragment(rawIdea)}".`,
       dialogue: trimDialogueForDuration('Aha! Aku tahu cara menyelesaikannya!', duration)
     };
 
@@ -921,10 +914,7 @@ app.post('/api/studio/episodes/storyboard', requireQizaSession, async (req: Requ
       camera: 'Warm medium close-up hero shot with gentle pull-back',
       continuityBridge:
         'Continuing smoothly from the resolved moment in the exact same setting,',
-      action:
-        duration === 4
-          ? `the character celebrates happily with a bright smile and a cheerful wave to close the story.`
-          : `the character celebrates the joyful success with a warm triumphant smile, shares a proud happy pose, and waves cheerfully as the episode concludes.`,
+      action: `the character celebrates the joyful success with a warm triumphant smile, shares a proud happy pose, and waves cheerfully as the episode concludes.`,
       dialogue: trimDialogueForDuration(
         'Hore, berhasil! Sampai jumpa di petualangan berikutnya!',
         duration
@@ -992,10 +982,21 @@ app.post('/api/studio/episodes/storyboard', requireQizaSession, async (req: Requ
 
 app.post('/api/studio/jobs', requireQizaSession, async (req: Request, res: Response) => {
   if (!ensureKeepsConfigured(res)) return;
+  const body = req.body && typeof req.body === 'object' ? { ...req.body } : {};
+  const rawModel = typeof body.model === 'string' && body.model.trim()
+    ? body.model.trim()
+    : 'veo-3.1-lite-8s-landscape';
+  const normalizedModel = rawModel
+    .replace(/veo-3\.1-fast/g, 'veo-3.1-lite')
+    .replace(/-[46]s-/g, '-8s-');
+
   await forwardJsonProxy(res, `${KEEPS_API_URL}/api/v1/jobs`, {
     method: 'POST',
     headers: buildKeepsHeaders({ 'Content-Type': 'application/json' }),
-    body: JSON.stringify(req.body || {})
+    body: JSON.stringify({
+      ...body,
+      model: normalizedModel
+    })
   });
 });
 

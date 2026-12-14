@@ -194,9 +194,12 @@ export const Step5DirectorRender: React.FC<Step5DirectorRenderProps> = ({
         mode: 'single'
       });
 
-      const fallbackModel = `veo-3.1-lite-${duration}s-${aspectRatio}`;
+      const fallbackModel = `veo-3.1-lite-8s-${aspectRatio}`;
+      const normalizedModel = (toSafeString(data.recommendedModel).trim() || fallbackModel)
+        .replace(/veo-3\.1-fast/g, 'veo-3.1-lite')
+        .replace(/-[46]s-/g, '-8s-');
       setStoryboard(data.storyboard);
-      setRecommendedModel(toSafeString(data.recommendedModel).trim() || fallbackModel);
+      setRecommendedModel(normalizedModel);
       setCompiledPrompt(toSafeString(data.storyboard?.compiled_veo_prompt));
     } catch (err: any) {
       if (err instanceof SessionExpiredError) {
@@ -418,9 +421,12 @@ export const Step5DirectorRender: React.FC<Step5DirectorRenderProps> = ({
     hasPersistedCurrentJobRef.current = null;
 
     try {
-      const modelToSend =
+      const modelToSend = (
         toSafeString(recommendedModel).trim() ||
-        `veo-3.1-lite-${duration}s-${aspectRatio}`;
+        `veo-3.1-lite-8s-${aspectRatio}`
+      )
+        .replace(/veo-3\.1-fast/g, 'veo-3.1-lite')
+        .replace(/-[46]s-/g, '-8s-');
       const { job: createdJob } = await createStudioJob(
         promptToSend,
         modelToSend

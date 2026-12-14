@@ -266,6 +266,7 @@ export async function enhanceStudioPrompt(
     headers: buildHeaders({ 'Content-Type': 'application/json' }),
     body: JSON.stringify({
       ...payload,
+      duration: 8,
       mode: payload.mode || 'single'
     })
   });
@@ -273,9 +274,14 @@ export async function enhanceStudioPrompt(
     res,
     'Gagal menghubungi Sutradara AI'
   );
+  const fallbackModel = `veo-3.1-lite-8s-${payload.aspectRatio}`;
+  const rawModel = toSafeString(raw.recommendedModel).trim();
+  const normalizedModel = rawModel
+    ? rawModel.replace(/veo-3\.1-fast/g, 'veo-3.1-lite').replace(/-[46]s-/g, '-8s-')
+    : fallbackModel;
   return {
     storyboard: normalizeStoryboard(raw.storyboard ?? raw),
-    recommendedModel: toSafeString(raw.recommendedModel),
+    recommendedModel: normalizedModel,
     meta: raw.meta && typeof raw.meta === 'object' ? raw.meta : undefined
   };
 }
@@ -287,14 +293,17 @@ export async function enhanceEpisodeStoryboard(
     method: 'POST',
     credentials: 'include',
     headers: buildHeaders({ 'Content-Type': 'application/json' }),
-    body: JSON.stringify(payload)
+    body: JSON.stringify({
+      ...payload,
+      duration: 8
+    })
   });
   const raw = await handleJsonResponse<Record<string, any>>(
     res,
     'Gagal menyusun naskah episode dengan Sutradara AI'
   );
 
-  const fallbackModel = `veo-3.1-lite-${payload.duration}s-${payload.aspectRatio}`;
+  const fallbackModel = `veo-3.1-lite-8s-${payload.aspectRatio}`;
   const rawScenes = Array.isArray(raw.scenes) ? raw.scenes : [];
   const normalizedScenes: EpisodeStoryboardScene[] = rawScenes.map((item: any, idx: number) => ({
     sceneNumber:

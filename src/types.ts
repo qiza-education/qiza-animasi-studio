@@ -5,7 +5,7 @@
  * File: src/types.ts
  */
 
-export type VideoDuration = 4 | 6 | 8;
+export type VideoDuration = 8;
 
 export type VideoAspectRatio = 'landscape' | 'portrait';
 
