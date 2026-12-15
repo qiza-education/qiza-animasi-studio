@@ -122,6 +122,9 @@ export const EpisodeDirectorRender: React.FC<EpisodeDirectorRenderProps> = ({
   const [safetyBlockedReason, setSafetyBlockedReason] = useState('');
 
   const [episodeTitle, setEpisodeTitle] = useState('Episode Petualangan Animasi');
+  const [episodeSeed, setEpisodeSeed] = useState<number>(() =>
+    Math.floor(100000 + Math.random() * 900000)
+  );
   const [characterBible, setCharacterBible] = useState<CharacterBible>(previousCharacterBible);
   const [worldSetting, setWorldSetting] = useState('');
   const [scenes, setScenes] = useState<EpisodeSceneItem[]>([]);
@@ -204,8 +207,11 @@ export const EpisodeDirectorRender: React.FC<EpisodeDirectorRenderProps> = ({
       }
 
       setEpisodeTitle(data.title || 'Episode Petualangan Animasi');
+      if (data.episodeSeed && Number.isInteger(data.episodeSeed) && data.episodeSeed > 0) {
+        setEpisodeSeed(data.episodeSeed);
+      }
       setCharacterBible(data.character_bible ?? previousCharacterBible);
-      setWorldSetting(toSafeString(data.world_setting));
+      setWorldSetting(toSafeString(data.worldVisualDna || data.world_setting));
       setScenes(
         data.scenes.map((sc) => ({
           sceneNumber: sc.sceneNumber,
@@ -375,9 +381,19 @@ export const EpisodeDirectorRender: React.FC<EpisodeDirectorRenderProps> = ({
           .replace(/veo-3\.1-fast/g, 'veo-3.1-lite')
           .replace(/-[46]s-/g, '-8s-');
 
+        const anchorSceneVideoUrl =
+          i > 0 ? workingScenes[0]?.videoPath || undefined : undefined;
+        const previousSceneVideoUrl =
+          i > 0 ? workingScenes[i - 1]?.videoPath || undefined : undefined;
+
         let createdJob;
         try {
-          const res = await createStudioJob(promptToSend, modelToSend);
+          const res = await createStudioJob(promptToSend, modelToSend, {
+            seed: episodeSeed,
+            sceneIndex: i,
+            anchorSceneVideoUrl,
+            previousSceneVideoUrl
+          });
           createdJob = res.job;
         } catch (err: any) {
           if (err instanceof SessionExpiredError) {

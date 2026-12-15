@@ -319,10 +319,30 @@ export async function enhanceEpisodeStoryboard(
       fallbackModel
   }));
 
+  const parsedSeed = Number(raw.episodeSeed);
+  const episodeSeed =
+    Number.isInteger(parsedSeed) && parsedSeed > 0
+      ? parsedSeed
+      : Math.floor(100000 + Math.random() * 900000);
+
   return {
     title: toSafeString(raw.title, 'Episode Petualangan Animasi'),
     safety_passed: raw.safety_passed !== false,
     safety_reason: raw.safety_reason ? toSafeString(raw.safety_reason) : undefined,
+    episodeSeed,
+    characterVisualDna: raw.characterVisualDna
+      ? toSafeString(raw.characterVisualDna)
+      : undefined,
+    worldVisualDna: raw.worldVisualDna ? toSafeString(raw.worldVisualDna) : undefined,
+    voiceAcousticSignature: raw.voiceAcousticSignature
+      ? toSafeString(raw.voiceAcousticSignature)
+      : undefined,
+    voiceSpeechMode:
+      raw.voiceSpeechMode === 'off_screen_narration' ||
+      raw.voiceSpeechMode === 'instrumental' ||
+      raw.voiceSpeechMode === 'on_screen_lip_sync'
+        ? raw.voiceSpeechMode
+        : undefined,
     character_bible: raw.character_bible ?? null,
     world_setting: raw.world_setting ? toSafeString(raw.world_setting) : undefined,
     recommendedModel: toSafeString(raw.recommendedModel).trim() || fallbackModel,
@@ -330,15 +350,37 @@ export async function enhanceEpisodeStoryboard(
   };
 }
 
+export interface CreateStudioJobOptions {
+  seed?: number;
+  sceneIndex?: number;
+  anchorSceneVideoUrl?: string;
+  previousSceneVideoUrl?: string;
+}
+
 export async function createStudioJob(
   prompt: string,
-  model: string
+  model: string,
+  options?: CreateStudioJobOptions
 ): Promise<{ job: StudioJob }> {
+  const payload: Record<string, unknown> = { prompt, model };
+  if (options?.seed && Number.isInteger(options.seed) && options.seed > 0) {
+    payload.seed = options.seed;
+  }
+  if (typeof options?.sceneIndex === 'number' && options.sceneIndex >= 0) {
+    payload.sceneIndex = options.sceneIndex;
+  }
+  if (options?.anchorSceneVideoUrl) {
+    payload.anchorSceneVideoUrl = options.anchorSceneVideoUrl;
+  }
+  if (options?.previousSceneVideoUrl) {
+    payload.previousSceneVideoUrl = options.previousSceneVideoUrl;
+  }
+
   const res = await fetch('/api/studio/jobs', {
     method: 'POST',
     credentials: 'include',
     headers: buildHeaders({ 'Content-Type': 'application/json' }),
-    body: JSON.stringify({ prompt, model })
+    body: JSON.stringify(payload)
   });
   const raw = await handleJsonResponse<unknown>(
     res,

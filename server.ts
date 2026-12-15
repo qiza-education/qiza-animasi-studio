@@ -551,21 +551,72 @@ function resolveStyleRenderProfile(styleInput: string): string {
   return DEFAULT_STYLE_RENDER_PROFILE;
 }
 
-function resolveVoiceTone(voiceInput: string): { isInstrumental: boolean; tone: string } {
+type VoiceSpeechMode = 'on_screen_lip_sync' | 'off_screen_narration' | 'instrumental';
+
+interface VoiceAcousticProfile {
+  speechMode: VoiceSpeechMode;
+  signature: string;
+}
+
+const VOICE_ACOUSTIC_PROFILES: Record<string, VoiceAcousticProfile> = {
+  anak_ceria: {
+    speechMode: 'on_screen_lip_sync',
+    signature:
+      'a bright, youthful 7-year-old Indonesian child voice, energetic medium-high pitch, clear playful diction, close studio vocal presence, natural on-screen lip-sync'
+  },
+  kakak_petualang: {
+    speechMode: 'on_screen_lip_sync',
+    signature:
+      'a warm, friendly 14-year-old Indonesian teen voice, clear mid-range pitch, enthusiastic expressive tone, close studio vocal presence, natural on-screen lip-sync'
+  },
+  narator_dongeng: {
+    speechMode: 'off_screen_narration',
+    signature:
+      'a gentle, warm Indonesian storyteller voice, calm soothing mid-low pitch, clear expressive narration, consistent studio microphone timbre'
+  },
+  robot_lucu: {
+    speechMode: 'on_screen_lip_sync',
+    signature:
+      'a cute, cheerful high-pitched animated mascot voice in Indonesian, playful crisp articulation, consistent vocal timbre'
+  },
+  profesor_bijak: {
+    speechMode: 'on_screen_lip_sync',
+    signature:
+      'a warm, wise Indonesian mentor voice, clear mid-low pitch, steady encouraging cadence, close studio vocal presence, natural on-screen lip-sync'
+  },
+  musik_sfx_saja: {
+    speechMode: 'instrumental',
+    signature: ''
+  }
+};
+
+function resolveVoiceAcousticProfile(voiceInput: string): VoiceAcousticProfile {
   const v = voiceInput.toLowerCase().trim();
-  if (v.includes('musik') || v.includes('sfx') || v.includes('tanpa suara')) {
-    return { isInstrumental: true, tone: '' };
+  if (
+    v === 'musik_sfx_saja' ||
+    v.includes('tanpa dialog') ||
+    v.includes('musik') ||
+    v.includes('sfx') ||
+    v.includes('tanpa suara')
+  ) {
+    return VOICE_ACOUSTIC_PROFILES.musik_sfx_saja;
   }
-  if (v.includes('narator') || v.includes('dongeng')) {
-    return { isInstrumental: false, tone: 'warm, gentle Indonesian storyteller' };
+  if (v === 'narator_dongeng' || v.includes('narator') || v.includes('dongeng')) {
+    return VOICE_ACOUSTIC_PROFILES.narator_dongeng;
   }
-  if (v.includes('robot')) {
-    return { isInstrumental: false, tone: 'playful, quirky friendly robot' };
+  if (v === 'robot_lucu' || v.includes('robot') || v.includes('maskot') || v.includes('lucu')) {
+    if (v.includes('anak')) {
+      return VOICE_ACOUSTIC_PROFILES.anak_ceria;
+    }
+    return VOICE_ACOUSTIC_PROFILES.robot_lucu;
   }
-  if (v.includes('profesor') || v.includes('bijak')) {
-    return { isInstrumental: false, tone: 'calm, wise, encouraging mentor' };
+  if (v === 'kakak_petualang' || v.includes('kakak') || v.includes('petualang') || v.includes('remaja')) {
+    return VOICE_ACOUSTIC_PROFILES.kakak_petualang;
   }
-  return { isInstrumental: false, tone: 'bright, cheerful Indonesian child' };
+  if (v === 'profesor_bijak' || v.includes('profesor') || v.includes('bijak')) {
+    return VOICE_ACOUSTIC_PROFILES.profesor_bijak;
+  }
+  return VOICE_ACOUSTIC_PROFILES.anak_ceria;
 }
 
 function cleanProseFragment(input: unknown): string {
@@ -586,16 +637,33 @@ function trimDialogueForDuration(rawDialogue: string, duration: 4 | 6 | 8): stri
   return `${words.slice(0, maxWords).join(' ').replace(/[,:;]+$/, '')}.`;
 }
 
-function formatBibleText(bible: unknown, fallbackIdea: string): string {
-  if (typeof bible === 'string' && bible.trim()) return cleanProseFragment(bible);
+function buildCharacterVisualDna(bible: unknown, fallbackIdea: string): string {
+  if (typeof bible === 'string' && bible.trim()) {
+    const cleaned = cleanProseFragment(bible);
+    if (cleaned.length >= 25) return cleaned;
+  }
   if (bible && typeof bible === 'object') {
     const obj = bible as Record<string, unknown>;
     const parts = Object.entries(obj)
       .filter(([, v]) => v !== null && v !== undefined && String(v).trim() !== '')
-      .map(([k, v]) => `${cleanProseFragment(k)} ${cleanProseFragment(typeof v === 'object' ? JSON.stringify(v) : String(v))}`);
-    if (parts.length > 0) return parts.join(', ');
+      .map(([, v]) => cleanProseFragment(typeof v === 'object' ? JSON.stringify(v) : String(v)))
+      .filter(Boolean);
+    if (parts.length > 0) {
+      return parts.join(', ');
+    }
   }
-  return `the expressive main hero from "${cleanProseFragment(fallbackIdea)}" with consistent facial features, signature outfit, and vibrant colors`;
+  return `a cheerful 7-year-old Indonesian child hero inspired by "${cleanProseFragment(fallbackIdea)}", with short messy dark hair, large expressive dark brown eyes, wearing a bright yellow hoodie with a small star patch, navy blue shorts, and red sneakers`;
+}
+
+function buildWorldVisualDna(
+  rawWorldSetting: unknown,
+  fallbackIdea: string,
+  mood: string
+): string {
+  const cleaned = cleanProseFragment(rawWorldSetting);
+  if (cleaned.length >= 20) return cleaned;
+  const moodText = cleanProseFragment(mood).toLowerCase() || 'cheerful';
+  return `a cohesive sunlit world inspired by "${cleanProseFragment(fallbackIdea)}" with a vibrant pastel sky palette, consistent background landmarks, and warm ${moodText} daylight`;
 }
 
 interface BuildCinematicVeoPromptParams {
@@ -618,10 +686,10 @@ function buildCinematicVeoPrompt(params: BuildCinematicVeoPromptParams): string 
   const aspectText =
     params.aspectRatio === 'landscape' ? '16:9 widescreen' : '9:16 vertical portrait';
   const styleProfile = resolveStyleRenderProfile(params.style);
-  const voiceInfo = resolveVoiceTone(params.voice);
+  const voiceProfile = resolveVoiceAcousticProfile(params.voice);
   const camera = cleanProseFragment(params.cameraFraming) || 'Smooth eye-level cinematic shot';
-  const charLock = cleanProseFragment(params.characterVisualLock);
-  const worldLock = cleanProseFragment(params.worldVisualLock);
+  const charDna = cleanProseFragment(params.characterVisualLock);
+  const worldDna = cleanProseFragment(params.worldVisualLock);
   const bridge = params.continuityBridge ? cleanProseFragment(params.continuityBridge) : '';
   const action = cleanProseFragment(params.actionDescription);
   const cleanedDialogue = trimDialogueForDuration(params.dialogue || '', params.duration);
@@ -629,15 +697,17 @@ function buildCinematicVeoPrompt(params: BuildCinematicVeoPromptParams): string 
     cleanProseFragment(params.sfxAndMusic) ||
     `gentle ${cleanProseFragment(params.mood).toLowerCase() || 'cheerful'} cartoon music and light environmental sounds`;
 
-  const opener = `A ${aspectText} ${camera.charAt(0).toLowerCase() + camera.slice(1)} captures ${charLock} in ${worldLock}.`;
+  const opener = `A ${aspectText} ${camera.charAt(0).toLowerCase() + camera.slice(1)} captures ${charDna} in ${worldDna}.`;
   const motionSentence = bridge ? `${bridge} ${action}` : action;
   const normalizedMotion = motionSentence.endsWith('.') ? motionSentence : `${motionSentence}.`;
   const styleSentence = `Rendered in ${styleProfile}.`;
 
   let audioSentence = `Set to ${cleanedSfx}.`;
-  if (!voiceInfo.isInstrumental && cleanedDialogue) {
-    audioSentence = `The main character speaks in a ${voiceInfo.tone} voice in Indonesian: "${cleanedDialogue}". Ambient SFX: ${cleanedSfx}.`;
-  } else if (!voiceInfo.isInstrumental) {
+  if (voiceProfile.speechMode === 'on_screen_lip_sync' && cleanedDialogue) {
+    audioSentence = `${charDna} speaks on-screen in ${voiceProfile.signature}, saying in Indonesian: "${cleanedDialogue}". Ambient SFX: ${cleanedSfx}.`;
+  } else if (voiceProfile.speechMode === 'off_screen_narration' && cleanedDialogue) {
+    audioSentence = `Off-screen narration in ${voiceProfile.signature}, speaking in Indonesian: "${cleanedDialogue}". Ambient SFX: ${cleanedSfx}.`;
+  } else if (voiceProfile.speechMode !== 'instrumental') {
     audioSentence = `Ambient SFX: ${cleanedSfx}.`;
   }
 
@@ -709,10 +779,11 @@ app.post('/api/studio/prompts/enhance', requireQizaSession, async (req: Request,
             .replace(/-[46]s-/g, '-8s-')
         : fallbackModel;
 
-    const charLock = formatBibleText(sb.character_bible ?? body.previousCharacterBible, rawIdea);
-    const worldLock =
-      cleanProseFragment(sb.world_setting) ||
-      `a vibrant, sunlit kid-friendly setting inspired by "${cleanProseFragment(rawIdea)}"`;
+    const charLock = buildCharacterVisualDna(
+      sb.character_bible ?? body.previousCharacterBible,
+      rawIdea
+    );
+    const worldLock = buildWorldVisualDna(sb.world_setting, rawIdea, mood);
     const cameraFraming =
       cleanProseFragment(sb.camera) ||
       'Expressive eye-level medium shot with smooth gentle tracking';
@@ -852,11 +923,11 @@ app.post('/api/studio/episodes/storyboard', requireQizaSession, async (req: Requ
     typeof baseSb.title === 'string' && baseSb.title.trim()
       ? baseSb.title.trim()
       : 'Episode Petualangan Animasi';
+  const episodeSeed = Math.floor(100000 + Math.random() * 900000);
   const visualStyle = resolveStyleRenderProfile(style);
-  const characterVisualLock = formatBibleText(runningBible, rawIdea);
-  const worldVisualLock =
-    cleanProseFragment(baseSb.world_setting) ||
-    `a cohesive, sunlit kid-friendly world inspired by "${cleanProseFragment(rawIdea)}" with consistent colors, props, and warm ${cleanProseFragment(mood).toLowerCase()} lighting`;
+  const characterVisualDna = buildCharacterVisualDna(runningBible, rawIdea);
+  const worldVisualDna = buildWorldVisualDna(baseSb.world_setting, rawIdea, mood);
+  const voiceProfile = resolveVoiceAcousticProfile(voice);
 
   const baseAudio =
     baseSb.audio && typeof baseSb.audio === 'object'
@@ -884,7 +955,7 @@ app.post('/api/studio/episodes/storyboard', requireQizaSession, async (req: Requ
       shotType: 'Wide / Establishing Shot',
       camera: 'Wide establishing shot with a slow smooth dolly-in',
       continuityBridge: '',
-      action: `The main character steps cheerfully into the scene, notices the exciting discovery from "${cleanProseFragment(rawIdea)}", and gestures forward with bright curiosity and expressive anticipation.`,
+      action: `${characterVisualDna} steps cheerfully into the scene, notices the exciting discovery from "${cleanProseFragment(rawIdea)}", and gestures forward with bright curiosity and expressive anticipation.`,
       dialogue: trimDialogueForDuration(openingDialogue, duration)
     };
 
@@ -894,7 +965,7 @@ app.post('/api/studio/episodes/storyboard', requireQizaSession, async (req: Requ
       camera: 'Dynamic eye-level medium tracking shot',
       continuityBridge:
         'Continuing seamlessly from the previous moment under the exact same lighting and environment,',
-      action: `the character darts forward through the same setting, reacts with determined surprise to a playful obstacle from "${cleanProseFragment(rawIdea)}", and leaps into energetic motion.`,
+      action: `${characterVisualDna} darts forward through the same setting, reacts with determined surprise to a playful obstacle from "${cleanProseFragment(rawIdea)}", and leaps into energetic motion.`,
       dialogue: trimDialogueForDuration('Ayo kita lewati tantangan ini bersama!', duration)
     };
 
@@ -904,7 +975,7 @@ app.post('/api/studio/episodes/storyboard', requireQizaSession, async (req: Requ
       camera: 'Dynamic eye-level medium tracking shot',
       continuityBridge:
         'Following directly from the action of the previous shot without resetting the scene,',
-      action: `the character spots a clever clue, beams with confidence, and performs the decisive playful move that turns the tide in "${cleanProseFragment(rawIdea)}".`,
+      action: `${characterVisualDna} spots a clever clue, beams with confidence, and performs the decisive playful move that turns the tide in "${cleanProseFragment(rawIdea)}".`,
       dialogue: trimDialogueForDuration('Aha! Aku tahu cara menyelesaikannya!', duration)
     };
 
@@ -914,7 +985,7 @@ app.post('/api/studio/episodes/storyboard', requireQizaSession, async (req: Requ
       camera: 'Warm medium close-up hero shot with gentle pull-back',
       continuityBridge:
         'Continuing smoothly from the resolved moment in the exact same setting,',
-      action: `the character celebrates the joyful success with a warm triumphant smile, shares a proud happy pose, and waves cheerfully as the episode concludes.`,
+      action: `${characterVisualDna} celebrates the joyful success with a warm triumphant smile, shares a proud happy pose, and waves cheerfully as the episode concludes.`,
       dialogue: trimDialogueForDuration(
         'Hore, berhasil! Sampai jumpa di petualangan berikutnya!',
         duration
@@ -936,8 +1007,8 @@ app.post('/api/studio/episodes/storyboard', requireQizaSession, async (req: Requ
       style,
       voice,
       mood,
-      characterVisualLock,
-      worldVisualLock,
+      characterVisualLock: characterVisualDna,
+      worldVisualLock: worldVisualDna,
       cameraFraming: act.camera,
       continuityBridge: act.continuityBridge,
       actionDescription: act.action,
@@ -957,7 +1028,7 @@ app.post('/api/studio/episodes/storyboard', requireQizaSession, async (req: Requ
         visual_style: visualStyle,
         camera: `${act.shotType} — ${act.camera}`,
         action: act.continuityBridge ? `${act.continuityBridge} ${act.action}` : act.action,
-        world_setting: worldVisualLock,
+        world_setting: worldVisualDna,
         audio: {
           voice_type: voice,
           dialogue: act.dialogue,
@@ -972,8 +1043,13 @@ app.post('/api/studio/episodes/storyboard', requireQizaSession, async (req: Requ
   return res.json({
     title: episodeTitle,
     safety_passed: true,
+    episodeSeed,
+    characterVisualDna,
+    worldVisualDna,
+    voiceAcousticSignature: voiceProfile.signature,
+    voiceSpeechMode: voiceProfile.speechMode,
     character_bible: runningBible,
-    world_setting: worldVisualLock,
+    world_setting: worldVisualDna,
     recommendedModel,
     production_mode: 'episode',
     scenes
@@ -990,13 +1066,28 @@ app.post('/api/studio/jobs', requireQizaSession, async (req: Request, res: Respo
     .replace(/veo-3\.1-fast/g, 'veo-3.1-lite')
     .replace(/-[46]s-/g, '-8s-');
 
+  const upstreamPayload: Record<string, unknown> = {
+    ...body,
+    model: normalizedModel
+  };
+
+  if (Number.isInteger(Number(body.seed)) && Number(body.seed) > 0) {
+    upstreamPayload.seed = Number(body.seed);
+  }
+  if (typeof body.sceneIndex === 'number' && Number.isInteger(body.sceneIndex) && body.sceneIndex >= 0) {
+    upstreamPayload.sceneIndex = body.sceneIndex;
+  }
+  if (typeof body.anchorSceneVideoUrl === 'string' && body.anchorSceneVideoUrl.trim()) {
+    upstreamPayload.anchorSceneVideoUrl = body.anchorSceneVideoUrl.trim();
+  }
+  if (typeof body.previousSceneVideoUrl === 'string' && body.previousSceneVideoUrl.trim()) {
+    upstreamPayload.previousSceneVideoUrl = body.previousSceneVideoUrl.trim();
+  }
+
   await forwardJsonProxy(res, `${KEEPS_API_URL}/api/v1/jobs`, {
     method: 'POST',
     headers: buildKeepsHeaders({ 'Content-Type': 'application/json' }),
-    body: JSON.stringify({
-      ...body,
-      model: normalizedModel
-    })
+    body: JSON.stringify(upstreamPayload)
   });
 });
 

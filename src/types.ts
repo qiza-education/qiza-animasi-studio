@@ -93,6 +93,11 @@ export interface EnhanceEpisodeResponse {
   title: string;
   safety_passed: boolean;
   safety_reason?: string;
+  episodeSeed?: number;
+  characterVisualDna?: string;
+  worldVisualDna?: string;
+  voiceAcousticSignature?: string;
+  voiceSpeechMode?: 'on_screen_lip_sync' | 'off_screen_narration' | 'instrumental';
   character_bible: CharacterBible;
   world_setting?: string;
   recommendedModel: string;
