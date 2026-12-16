@@ -559,37 +559,46 @@ interface VoiceAcousticProfile {
 }
 
 const FACELESS_CHARACTER_DIRECTIVE =
-  'minimalist Islamic storybook faceless character design, smooth completely blank featureless face surface with zero eyes, no pupils, no eyebrows, no nose, and no mouth, expressing emotion purely through gentle head tilts, hand gestures, and body posture';
+  'Islamic faceless character design, smooth blank face with zero eyes, no eyebrows, no nose, no mouth; emotion via body posture and gestures';
 
 const VOICE_LOCK_DIRECTIVE =
-  'strictly maintain the exact same speaker voice, age, gender, pitch, and close-mic studio vocal timbre from scene 1 across all scenes with zero voice drift, regardless of camera distance';
+  'same speaker voice, age, gender, pitch, close-mic timbre across all scenes';
 
 const VOICE_ACOUSTIC_PROFILES: Record<string, VoiceAcousticProfile> = {
   anak_ceria: {
     speechMode: 'on_screen_lip_sync',
-    signature: `a single bright, cheerful 7-year-old Indonesian boy/child voice, energetic medium-high pitch, clear playful diction, close-mic studio vocal presence, ${VOICE_LOCK_DIRECTIVE}`
+    signature: `7-year-old Indonesian child voice, bright medium-high pitch, playful diction, ${VOICE_LOCK_DIRECTIVE}`
   },
   kakak_petualang: {
     speechMode: 'on_screen_lip_sync',
-    signature: `a single warm, friendly 14-year-old Indonesian male teen voice, clear mid-range pitch, enthusiastic expressive tone, close-mic studio vocal presence, ${VOICE_LOCK_DIRECTIVE}`
+    signature: `14-year-old Indonesian male teen voice, warm mid-range pitch, enthusiastic tone, ${VOICE_LOCK_DIRECTIVE}`
   },
   narator_dongeng: {
     speechMode: 'off_screen_narration',
-    signature: `a single gentle, warm 30-year-old female Indonesian storyteller voice, calm soothing mid-low pitch, clear expressive narration, consistent close-mic studio microphone timbre, ${VOICE_LOCK_DIRECTIVE}`
+    signature: `30-year-old female Indonesian storyteller voice, calm mid-low pitch, gentle narration, ${VOICE_LOCK_DIRECTIVE}`
   },
   robot_lucu: {
     speechMode: 'on_screen_lip_sync',
-    signature: `a single cute, cheerful high-pitched gender-neutral animated robot mascot voice in Indonesian, playful crisp articulation, consistent close-mic studio vocal timbre, ${VOICE_LOCK_DIRECTIVE}`
+    signature: `cute high-pitched animated robot mascot voice in Indonesian, crisp playful timbre, ${VOICE_LOCK_DIRECTIVE}`
   },
   profesor_bijak: {
     speechMode: 'on_screen_lip_sync',
-    signature: `a single warm, wise 50-year-old male Indonesian mentor voice, clear mid-low pitch, steady encouraging cadence, close-mic studio vocal presence, ${VOICE_LOCK_DIRECTIVE}`
+    signature: `50-year-old male Indonesian mentor voice, warm mid-low pitch, steady encouraging cadence, ${VOICE_LOCK_DIRECTIVE}`
   },
   musik_sfx_saja: {
     speechMode: 'instrumental',
     signature: ''
   }
 };
+
+function enforceMaxPromptLength(prompt: string, maxChars = 1600): string {
+  const normalized = prompt.replace(/\s+/g, ' ').trim();
+  if (normalized.length <= maxChars) return normalized;
+  const sliced = normalized.slice(0, maxChars - 1);
+  const lastSpace = sliced.lastIndexOf(' ');
+  const safeEnd = lastSpace > maxChars * 0.7 ? lastSpace : maxChars - 1;
+  return `${sliced.slice(0, safeEnd).replace(/[,;:\s]+$/, '')}.`;
+}
 
 function stripFacialFeatureTerms(input: string): string {
   return input
@@ -710,53 +719,78 @@ interface BuildCinematicVeoPromptParams {
 }
 
 function buildCinematicVeoPrompt(params: BuildCinematicVeoPromptParams): string {
+  const MAX_PROMPT_CHARS = 1600;
   const aspectText =
-    params.aspectRatio === 'landscape' ? '16:9 widescreen' : '9:16 vertical portrait';
+    params.aspectRatio === 'landscape' ? '16:9 widescreen' : '9:16 vertical';
   const rawStyleProfile = resolveStyleRenderProfile(params.style);
   const styleProfile = params.facelessCharacter
     ? stripFacialFeatureTerms(rawStyleProfile)
     : rawStyleProfile;
   const voiceProfile = resolveVoiceAcousticProfile(params.voice);
-  const camera = cleanProseFragment(params.cameraFraming) || 'Smooth eye-level cinematic shot';
+  const camera = cleanProseFragment(params.cameraFraming) || 'Smooth eye-level shot';
   const rawCharDna = cleanProseFragment(params.characterVisualLock);
   const charDna = params.facelessCharacter
-    ? rawCharDna.includes('featureless face surface')
+    ? rawCharDna.includes('Islamic faceless character design')
       ? rawCharDna
       : `${stripFacialFeatureTerms(rawCharDna)}, ${FACELESS_CHARACTER_DIRECTIVE}`
     : rawCharDna;
   const worldDna = cleanProseFragment(params.worldVisualLock);
   const bridge = params.continuityBridge ? cleanProseFragment(params.continuityBridge) : '';
   const rawAction = cleanProseFragment(params.actionDescription);
-  const action = params.facelessCharacter ? stripFacialFeatureTerms(rawAction) : rawAction;
+  const dedupedRawAction = rawCharDna
+    ? rawAction.split(rawCharDna).join('The subject').replace(/\s+/g, ' ').trim()
+    : rawAction;
+  const action = params.facelessCharacter
+    ? stripFacialFeatureTerms(dedupedRawAction)
+    : dedupedRawAction;
   const cleanedDialogue = trimDialogueForDuration(params.dialogue || '', params.duration);
   const cleanedSfx =
     cleanProseFragment(params.sfxAndMusic) ||
-    `gentle ${cleanProseFragment(params.mood).toLowerCase() || 'cheerful'} cartoon music and light environmental sounds`;
+    `light ${cleanProseFragment(params.mood).toLowerCase() || 'cheerful'} music and soft ambient SFX`;
 
   const opener = `A ${aspectText} ${camera.charAt(0).toLowerCase() + camera.slice(1)} captures ${charDna} in ${worldDna}.`;
-  const motionSentence = bridge ? `${bridge} ${action}` : action;
-  const normalizedMotion = motionSentence.endsWith('.') ? motionSentence : `${motionSentence}.`;
-  const styleSentence = `Rendered in ${styleProfile}.`;
+  const styleSentence = `Style: ${styleProfile}.`;
 
-  let audioSentence = `Set to ${cleanedSfx}.`;
+  let audioSentence = `Music/SFX: ${cleanedSfx}.`;
   if (params.facelessCharacter && voiceProfile.speechMode !== 'instrumental' && cleanedDialogue) {
-    audioSentence = `Clean close-mic studio voiceover matching the character's body gestures, featureless face remains completely smooth with zero mouth movement, spoken in ${voiceProfile.signature}, saying in Indonesian: "${cleanedDialogue}". Ambient SFX: ${cleanedSfx}.`;
+    audioSentence = `Close-mic voiceover (zero mouth movement) in ${voiceProfile.signature}: "${cleanedDialogue}". SFX: ${cleanedSfx}.`;
   } else if (voiceProfile.speechMode === 'on_screen_lip_sync' && cleanedDialogue) {
-    audioSentence = `${charDna} speaks on-screen with natural lip-sync in ${voiceProfile.signature}, saying in Indonesian: "${cleanedDialogue}". Ambient SFX: ${cleanedSfx}.`;
+    audioSentence = `On-screen voice with lip-sync in ${voiceProfile.signature}: "${cleanedDialogue}". SFX: ${cleanedSfx}.`;
   } else if (voiceProfile.speechMode === 'off_screen_narration' && cleanedDialogue) {
-    audioSentence = `Off-screen narration in ${voiceProfile.signature}, speaking in Indonesian: "${cleanedDialogue}". Ambient SFX: ${cleanedSfx}.`;
+    audioSentence = `Off-screen narration in ${voiceProfile.signature}: "${cleanedDialogue}". SFX: ${cleanedSfx}.`;
   } else if (voiceProfile.speechMode !== 'instrumental') {
-    audioSentence = `Ambient SFX: ${cleanedSfx}.`;
+    audioSentence = `SFX: ${cleanedSfx}.`;
   }
 
   const qualityAnchor = params.facelessCharacter
-    ? 'Smooth 24fps animation, consistent character proportions, clean silhouette, strictly blank faceless head surface throughout every frame.'
-    : 'Smooth 24fps animation, consistent character proportions, clean silhouette.';
+    ? 'Smooth 24fps, consistent proportions, blank faceless head throughout.'
+    : 'Smooth 24fps, consistent proportions, clean silhouette.';
 
-  return [opener, normalizedMotion, styleSentence, audioSentence, qualityAnchor]
+  const motionSentence = bridge ? `${bridge} ${action}` : action;
+  const normalizedMotion = motionSentence.endsWith('.') ? motionSentence : `${motionSentence}.`;
+
+  const fullPrompt = [opener, normalizedMotion, styleSentence, audioSentence, qualityAnchor]
     .join(' ')
     .replace(/\s+/g, ' ')
     .trim();
+
+  if (fullPrompt.length <= MAX_PROMPT_CHARS) {
+    return fullPrompt;
+  }
+
+  // Trim secondary action/style prose first while keeping character DNA & audio intact
+  const coreFixedLength = opener.length + audioSentence.length + qualityAnchor.length + 12;
+  const remainingForMiddle = Math.max(80, MAX_PROMPT_CHARS - coreFixedLength);
+  const trimmedMotion = enforceMaxPromptLength(normalizedMotion, Math.floor(remainingForMiddle * 0.55));
+  const trimmedStyle = enforceMaxPromptLength(styleSentence, Math.floor(remainingForMiddle * 0.45));
+
+  return enforceMaxPromptLength(
+    [opener, trimmedMotion, trimmedStyle, audioSentence, qualityAnchor]
+      .join(' ')
+      .replace(/\s+/g, ' ')
+      .trim(),
+    MAX_PROMPT_CHARS
+  );
 }
 
 app.post('/api/studio/prompts/enhance', requireQizaSession, async (req: Request, res: Response) => {
@@ -1122,6 +1156,10 @@ app.post('/api/studio/jobs', requireQizaSession, async (req: Request, res: Respo
     ...body,
     model: normalizedModel
   };
+
+  if (typeof body.prompt === 'string' && body.prompt.trim()) {
+    upstreamPayload.prompt = enforceMaxPromptLength(body.prompt.trim(), 1780);
+  }
 
   if (Number.isInteger(Number(body.seed)) && Number(body.seed) > 0) {
     upstreamPayload.seed = Number(body.seed);
