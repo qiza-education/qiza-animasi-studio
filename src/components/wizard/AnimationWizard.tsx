@@ -72,6 +72,7 @@ export const AnimationWizard: React.FC<AnimationWizardProps> = ({
   const [idea, setIdea] = useState('');
   const [mood, setMood] = useState('Ceria & Lucu');
   const [style, setStyle] = useState('3D Pixar Cartoon');
+  const [facelessCharacter, setFacelessCharacter] = useState(false);
   const [voice, setVoice] = useState('Anak Indonesia Ceria');
   const [aspectRatio, setAspectRatio] = useState<VideoAspectRatio>('landscape');
   const duration: VideoDuration = 8;
@@ -185,7 +186,9 @@ export const AnimationWizard: React.FC<AnimationWizardProps> = ({
             {step === 2 && (
               <Step2StyleCards
                 selectedStyle={style}
+                facelessCharacter={facelessCharacter}
                 onSelectStyle={setStyle}
+                onToggleFacelessCharacter={setFacelessCharacter}
                 onBack={() => goToStep(1)}
                 onNext={() => goToStep(3)}
               />
@@ -279,6 +282,11 @@ export const AnimationWizard: React.FC<AnimationWizardProps> = ({
                     <span className="font-bold text-slate-800 mt-0.5 block truncate">
                       {style}
                     </span>
+                    {facelessCharacter && (
+                      <span className="mt-1 inline-flex items-center px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 border border-emerald-200 text-[10px] font-extrabold">
+                        Tanpa Mata (Islami)
+                      </span>
+                    )}
                   </div>
                   <div>
                     <span className="text-slate-400 font-bold flex items-center gap-1">
@@ -335,6 +343,7 @@ export const AnimationWizard: React.FC<AnimationWizardProps> = ({
           episodeSceneCount={episodeSceneCount}
           idea={idea}
           style={style}
+          facelessCharacter={facelessCharacter}
           voice={voice}
           mood={mood}
           duration={duration}

@@ -55,6 +55,7 @@ export const AnimationWizard: React.FC<AnimationWizardProps> = ({
   const [idea, setIdea] = useState('');
   const [mood, setMood] = useState('Ceria & Lucu');
   const [style, setStyle] = useState('3D Pixar Cartoon');
+  const [facelessCharacter, setFacelessCharacter] = useState(false);
   const [voice, setVoice] = useState('Anak Indonesia Ceria');
   const [aspectRatio, setAspectRatio] = useState<VideoAspectRatio>('landscape');
   const duration: VideoDuration = 8;
@@ -110,7 +111,9 @@ export const AnimationWizard: React.FC<AnimationWizardProps> = ({
       {step === 2 && (
         <Step2StyleCards
           selectedStyle={style}
+          facelessCharacter={facelessCharacter}
           onSelectStyle={setStyle}
+          onToggleFacelessCharacter={setFacelessCharacter}
           onBack={() => goToStep(1)}
           onNext={() => goToStep(3)}
         />
@@ -145,6 +148,7 @@ export const AnimationWizard: React.FC<AnimationWizardProps> = ({
           episodeSceneCount={episodeSceneCount}
           idea={idea}
           style={style}
+          facelessCharacter={facelessCharacter}
           voice={voice}
           mood={mood}
           duration={duration}

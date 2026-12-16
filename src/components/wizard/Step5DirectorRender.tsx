@@ -65,6 +65,7 @@ interface Step5DirectorRenderProps {
   episodeSceneCount: EpisodeSceneCount;
   idea: string;
   style: string;
+  facelessCharacter?: boolean;
   voice: string;
   mood: string;
   duration: VideoDuration;
@@ -94,6 +95,7 @@ export const Step5DirectorRender: React.FC<Step5DirectorRenderProps> = ({
   episodeSceneCount,
   idea,
   style,
+  facelessCharacter = false,
   voice,
   mood,
   duration,
@@ -114,6 +116,7 @@ export const Step5DirectorRender: React.FC<Step5DirectorRenderProps> = ({
       <EpisodeDirectorRender
         idea={idea}
         style={style}
+        facelessCharacter={facelessCharacter}
         voice={voice}
         mood={mood}
         duration={duration}
@@ -191,7 +194,8 @@ export const Step5DirectorRender: React.FC<Step5DirectorRenderProps> = ({
         duration,
         aspectRatio,
         previousCharacterBible,
-        mode: 'single'
+        mode: 'single',
+        facelessCharacter
       });
 
       const fallbackModel = `veo-3.1-lite-8s-${aspectRatio}`;
@@ -844,6 +848,11 @@ export const Step5DirectorRender: React.FC<Step5DirectorRenderProps> = ({
                 <span className="px-2.5 py-0.5 rounded-full bg-amber-100 text-amber-800 border border-amber-200 text-[10px] font-extrabold uppercase tracking-wider">
                   Klip Tunggal
                 </span>
+                {facelessCharacter && (
+                  <span className="px-2.5 py-0.5 rounded-full bg-emerald-100 text-emerald-800 border border-emerald-200 text-[10px] font-extrabold uppercase tracking-wider">
+                    Tanpa Mata (Islami)
+                  </span>
+                )}
               </div>
               {recommendedModel && (
                 <span className="text-[11px] font-bold text-slate-500 truncate max-w-[180px]">

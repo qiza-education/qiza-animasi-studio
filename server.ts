@@ -558,37 +558,48 @@ interface VoiceAcousticProfile {
   signature: string;
 }
 
+const FACELESS_CHARACTER_DIRECTIVE =
+  'minimalist Islamic storybook faceless character design, smooth completely blank featureless face surface with zero eyes, no pupils, no eyebrows, no nose, and no mouth, expressing emotion purely through gentle head tilts, hand gestures, and body posture';
+
+const VOICE_LOCK_DIRECTIVE =
+  'strictly maintain the exact same speaker voice, age, gender, pitch, and close-mic studio vocal timbre from scene 1 across all scenes with zero voice drift, regardless of camera distance';
+
 const VOICE_ACOUSTIC_PROFILES: Record<string, VoiceAcousticProfile> = {
   anak_ceria: {
     speechMode: 'on_screen_lip_sync',
-    signature:
-      'a bright, youthful 7-year-old Indonesian child voice, energetic medium-high pitch, clear playful diction, close studio vocal presence, natural on-screen lip-sync'
+    signature: `a single bright, cheerful 7-year-old Indonesian boy/child voice, energetic medium-high pitch, clear playful diction, close-mic studio vocal presence, ${VOICE_LOCK_DIRECTIVE}`
   },
   kakak_petualang: {
     speechMode: 'on_screen_lip_sync',
-    signature:
-      'a warm, friendly 14-year-old Indonesian teen voice, clear mid-range pitch, enthusiastic expressive tone, close studio vocal presence, natural on-screen lip-sync'
+    signature: `a single warm, friendly 14-year-old Indonesian male teen voice, clear mid-range pitch, enthusiastic expressive tone, close-mic studio vocal presence, ${VOICE_LOCK_DIRECTIVE}`
   },
   narator_dongeng: {
     speechMode: 'off_screen_narration',
-    signature:
-      'a gentle, warm Indonesian storyteller voice, calm soothing mid-low pitch, clear expressive narration, consistent studio microphone timbre'
+    signature: `a single gentle, warm 30-year-old female Indonesian storyteller voice, calm soothing mid-low pitch, clear expressive narration, consistent close-mic studio microphone timbre, ${VOICE_LOCK_DIRECTIVE}`
   },
   robot_lucu: {
     speechMode: 'on_screen_lip_sync',
-    signature:
-      'a cute, cheerful high-pitched animated mascot voice in Indonesian, playful crisp articulation, consistent vocal timbre'
+    signature: `a single cute, cheerful high-pitched gender-neutral animated robot mascot voice in Indonesian, playful crisp articulation, consistent close-mic studio vocal timbre, ${VOICE_LOCK_DIRECTIVE}`
   },
   profesor_bijak: {
     speechMode: 'on_screen_lip_sync',
-    signature:
-      'a warm, wise Indonesian mentor voice, clear mid-low pitch, steady encouraging cadence, close studio vocal presence, natural on-screen lip-sync'
+    signature: `a single warm, wise 50-year-old male Indonesian mentor voice, clear mid-low pitch, steady encouraging cadence, close-mic studio vocal presence, ${VOICE_LOCK_DIRECTIVE}`
   },
   musik_sfx_saja: {
     speechMode: 'instrumental',
     signature: ''
   }
 };
+
+function stripFacialFeatureTerms(input: string): string {
+  return input
+    .replace(/\b(big|large|wide|sparkling|expressive|round|dark|brown|blue|green|cute|bright|shiny|little|small)?\s*(dark\s+brown|light\s+brown|expressive|bright)?\s*(eyes|eye|pupils|pupil|eyebrows|eyebrow|eyelashes|eyelash|nose|noses|mouth|mouths|lips|lip|teeth|smile|smiles|smiling\s+face|smiling|grin|grinning|wink|winking|blinking|blink)\b/gi, '')
+    .replace(/\b(expressive\s+facial\s+animation|facial\s+expressions?|natural\s+on-screen\s+lip-sync|on-screen\s+lip-sync|lip-sync|lip\s+sync)\b/gi, '')
+    .replace(/\s*,\s*,+/g, ',')
+    .replace(/\s+/g, ' ')
+    .replace(/^[\s,]+|[\s,]+$/g, '')
+    .trim();
+}
 
 function resolveVoiceAcousticProfile(voiceInput: string): VoiceAcousticProfile {
   const v = voiceInput.toLowerCase().trim();
@@ -637,22 +648,37 @@ function trimDialogueForDuration(rawDialogue: string, duration: 4 | 6 | 8): stri
   return `${words.slice(0, maxWords).join(' ').replace(/[,:;]+$/, '')}.`;
 }
 
-function buildCharacterVisualDna(bible: unknown, fallbackIdea: string): string {
+function buildCharacterVisualDna(
+  bible: unknown,
+  fallbackIdea: string,
+  facelessCharacter = false
+): string {
+  let base = '';
   if (typeof bible === 'string' && bible.trim()) {
     const cleaned = cleanProseFragment(bible);
-    if (cleaned.length >= 25) return cleaned;
-  }
-  if (bible && typeof bible === 'object') {
+    if (cleaned.length >= 25) base = cleaned;
+  } else if (bible && typeof bible === 'object') {
     const obj = bible as Record<string, unknown>;
     const parts = Object.entries(obj)
       .filter(([, v]) => v !== null && v !== undefined && String(v).trim() !== '')
       .map(([, v]) => cleanProseFragment(typeof v === 'object' ? JSON.stringify(v) : String(v)))
       .filter(Boolean);
     if (parts.length > 0) {
-      return parts.join(', ');
+      base = parts.join(', ');
     }
   }
-  return `a cheerful 7-year-old Indonesian child hero inspired by "${cleanProseFragment(fallbackIdea)}", with short messy dark hair, large expressive dark brown eyes, wearing a bright yellow hoodie with a small star patch, navy blue shorts, and red sneakers`;
+
+  if (!base) {
+    base = facelessCharacter
+      ? `a cheerful 7-year-old Indonesian child hero inspired by "${cleanProseFragment(fallbackIdea)}", with short messy dark hair, wearing a bright yellow hoodie with a small star patch, navy blue shorts, and red sneakers`
+      : `a cheerful 7-year-old Indonesian child hero inspired by "${cleanProseFragment(fallbackIdea)}", with short messy dark hair, large expressive dark brown eyes, wearing a bright yellow hoodie with a small star patch, navy blue shorts, and red sneakers`;
+  }
+
+  if (facelessCharacter) {
+    const sanitized = stripFacialFeatureTerms(base);
+    return `${sanitized}, ${FACELESS_CHARACTER_DIRECTIVE}`;
+  }
+  return base;
 }
 
 function buildWorldVisualDna(
@@ -673,6 +699,7 @@ interface BuildCinematicVeoPromptParams {
   style: string;
   voice: string;
   mood: string;
+  facelessCharacter?: boolean;
   characterVisualLock: string;
   worldVisualLock: string;
   cameraFraming: string;
@@ -685,13 +712,22 @@ interface BuildCinematicVeoPromptParams {
 function buildCinematicVeoPrompt(params: BuildCinematicVeoPromptParams): string {
   const aspectText =
     params.aspectRatio === 'landscape' ? '16:9 widescreen' : '9:16 vertical portrait';
-  const styleProfile = resolveStyleRenderProfile(params.style);
+  const rawStyleProfile = resolveStyleRenderProfile(params.style);
+  const styleProfile = params.facelessCharacter
+    ? stripFacialFeatureTerms(rawStyleProfile)
+    : rawStyleProfile;
   const voiceProfile = resolveVoiceAcousticProfile(params.voice);
   const camera = cleanProseFragment(params.cameraFraming) || 'Smooth eye-level cinematic shot';
-  const charDna = cleanProseFragment(params.characterVisualLock);
+  const rawCharDna = cleanProseFragment(params.characterVisualLock);
+  const charDna = params.facelessCharacter
+    ? rawCharDna.includes('featureless face surface')
+      ? rawCharDna
+      : `${stripFacialFeatureTerms(rawCharDna)}, ${FACELESS_CHARACTER_DIRECTIVE}`
+    : rawCharDna;
   const worldDna = cleanProseFragment(params.worldVisualLock);
   const bridge = params.continuityBridge ? cleanProseFragment(params.continuityBridge) : '';
-  const action = cleanProseFragment(params.actionDescription);
+  const rawAction = cleanProseFragment(params.actionDescription);
+  const action = params.facelessCharacter ? stripFacialFeatureTerms(rawAction) : rawAction;
   const cleanedDialogue = trimDialogueForDuration(params.dialogue || '', params.duration);
   const cleanedSfx =
     cleanProseFragment(params.sfxAndMusic) ||
@@ -703,16 +739,19 @@ function buildCinematicVeoPrompt(params: BuildCinematicVeoPromptParams): string 
   const styleSentence = `Rendered in ${styleProfile}.`;
 
   let audioSentence = `Set to ${cleanedSfx}.`;
-  if (voiceProfile.speechMode === 'on_screen_lip_sync' && cleanedDialogue) {
-    audioSentence = `${charDna} speaks on-screen in ${voiceProfile.signature}, saying in Indonesian: "${cleanedDialogue}". Ambient SFX: ${cleanedSfx}.`;
+  if (params.facelessCharacter && voiceProfile.speechMode !== 'instrumental' && cleanedDialogue) {
+    audioSentence = `Clean close-mic studio voiceover matching the character's body gestures, featureless face remains completely smooth with zero mouth movement, spoken in ${voiceProfile.signature}, saying in Indonesian: "${cleanedDialogue}". Ambient SFX: ${cleanedSfx}.`;
+  } else if (voiceProfile.speechMode === 'on_screen_lip_sync' && cleanedDialogue) {
+    audioSentence = `${charDna} speaks on-screen with natural lip-sync in ${voiceProfile.signature}, saying in Indonesian: "${cleanedDialogue}". Ambient SFX: ${cleanedSfx}.`;
   } else if (voiceProfile.speechMode === 'off_screen_narration' && cleanedDialogue) {
     audioSentence = `Off-screen narration in ${voiceProfile.signature}, speaking in Indonesian: "${cleanedDialogue}". Ambient SFX: ${cleanedSfx}.`;
   } else if (voiceProfile.speechMode !== 'instrumental') {
     audioSentence = `Ambient SFX: ${cleanedSfx}.`;
   }
 
-  const qualityAnchor =
-    'Smooth 24fps animation, consistent character proportions, clean silhouette.';
+  const qualityAnchor = params.facelessCharacter
+    ? 'Smooth 24fps animation, consistent character proportions, clean silhouette, strictly blank faceless head surface throughout every frame.'
+    : 'Smooth 24fps animation, consistent character proportions, clean silhouette.';
 
   return [opener, normalizedMotion, styleSentence, audioSentence, qualityAnchor]
     .join(' ')
@@ -725,6 +764,7 @@ app.post('/api/studio/prompts/enhance', requireQizaSession, async (req: Request,
 
   const body = req.body && typeof req.body === 'object' ? { ...req.body } : {};
   const mode: 'single' | 'episode' = body.mode === 'episode' ? 'episode' : 'single';
+  const facelessCharacter = Boolean(body.facelessCharacter);
   const duration = 8 as const;
   const aspectRatio: 'landscape' | 'portrait' =
     body.aspectRatio === 'portrait' ? 'portrait' : 'landscape';
@@ -781,7 +821,8 @@ app.post('/api/studio/prompts/enhance', requireQizaSession, async (req: Request,
 
     const charLock = buildCharacterVisualDna(
       sb.character_bible ?? body.previousCharacterBible,
-      rawIdea
+      rawIdea,
+      facelessCharacter
     );
     const worldLock = buildWorldVisualDna(sb.world_setting, rawIdea, mood);
     const cameraFraming =
@@ -804,6 +845,7 @@ app.post('/api/studio/prompts/enhance', requireQizaSession, async (req: Request,
       style,
       voice,
       mood,
+      facelessCharacter,
       characterVisualLock: charLock,
       worldVisualLock: worldLock,
       cameraFraming,
@@ -817,7 +859,10 @@ app.post('/api/studio/prompts/enhance', requireQizaSession, async (req: Request,
       storyboard: {
         ...sb,
         production_mode: mode,
-        visual_style: resolveStyleRenderProfile(style),
+        faceless_character: facelessCharacter,
+        visual_style: facelessCharacter
+          ? stripFacialFeatureTerms(resolveStyleRenderProfile(style))
+          : resolveStyleRenderProfile(style),
         camera: cameraFraming,
         action: actionDesc,
         world_setting: worldLock,
@@ -859,6 +904,7 @@ app.post('/api/studio/episodes/storyboard', requireQizaSession, async (req: Requ
   const style = String(req.body?.style || '3D Pixar Cartoon');
   const voice = String(req.body?.voice || 'Anak Indonesia Ceria');
   const mood = String(req.body?.mood || 'Ceria & Lucu');
+  const facelessCharacter = Boolean(req.body?.facelessCharacter);
   const recommendedModel = `veo-3.1-lite-8s-${aspectRatio}`;
 
   let baseSb: Record<string, any> = {};
@@ -924,8 +970,11 @@ app.post('/api/studio/episodes/storyboard', requireQizaSession, async (req: Requ
       ? baseSb.title.trim()
       : 'Episode Petualangan Animasi';
   const episodeSeed = Math.floor(100000 + Math.random() * 900000);
-  const visualStyle = resolveStyleRenderProfile(style);
-  const characterVisualDna = buildCharacterVisualDna(runningBible, rawIdea);
+  const rawVisualStyle = resolveStyleRenderProfile(style);
+  const visualStyle = facelessCharacter
+    ? stripFacialFeatureTerms(rawVisualStyle)
+    : rawVisualStyle;
+  const characterVisualDna = buildCharacterVisualDna(runningBible, rawIdea, facelessCharacter);
   const worldVisualDna = buildWorldVisualDna(baseSb.world_setting, rawIdea, mood);
   const voiceProfile = resolveVoiceAcousticProfile(voice);
 
@@ -1007,6 +1056,7 @@ app.post('/api/studio/episodes/storyboard', requireQizaSession, async (req: Requ
       style,
       voice,
       mood,
+      facelessCharacter,
       characterVisualLock: characterVisualDna,
       worldVisualLock: worldVisualDna,
       cameraFraming: act.camera,
@@ -1024,6 +1074,7 @@ app.post('/api/studio/episodes/storyboard', requireQizaSession, async (req: Requ
       storyboard: {
         safety_passed: true,
         production_mode: 'episode',
+        faceless_character: facelessCharacter,
         title: `${episodeTitle} — ${act.actLabel}`,
         visual_style: visualStyle,
         camera: `${act.shotType} — ${act.camera}`,
@@ -1044,6 +1095,7 @@ app.post('/api/studio/episodes/storyboard', requireQizaSession, async (req: Requ
     title: episodeTitle,
     safety_passed: true,
     episodeSeed,
+    facelessCharacter,
     characterVisualDna,
     worldVisualDna,
     voiceAcousticSignature: voiceProfile.signature,

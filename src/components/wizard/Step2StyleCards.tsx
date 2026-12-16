@@ -6,13 +6,15 @@
  */
 
 import React from 'react';
-import { ArrowLeft, ArrowRight, Check, Palette } from 'lucide-react';
+import { ArrowLeft, ArrowRight, Check, Palette, ShieldCheck } from 'lucide-react';
 import { MEDIA_ASSETS, VisualStyleKey } from '../../config/mediaAssets';
 import { AssetImage } from '../AssetImage';
 
 interface Step2StyleCardsProps {
   selectedStyle: string;
+  facelessCharacter: boolean;
   onSelectStyle: (styleValue: string) => void;
+  onToggleFacelessCharacter: (next: boolean) => void;
   onBack: () => void;
   onNext: () => void;
 }
@@ -157,7 +159,9 @@ export const STYLE_CARDS: StyleCardItem[] = [
 
 export const Step2StyleCards: React.FC<Step2StyleCardsProps> = ({
   selectedStyle,
+  facelessCharacter,
   onSelectStyle,
+  onToggleFacelessCharacter,
   onBack,
   onNext
 }) => {
@@ -230,6 +234,59 @@ export const Step2StyleCards: React.FC<Step2StyleCardsProps> = ({
           );
         })}
       </div>
+
+      {/* Saklar Karakter Tanpa Mata (Gaya Islami) */}
+      <button
+        type="button"
+        role="switch"
+        aria-checked={facelessCharacter}
+        onClick={() => onToggleFacelessCharacter(!facelessCharacter)}
+        className={`w-full p-4 sm:p-5 rounded-2xl sm:rounded-3xl border-2 text-left transition-all cursor-pointer flex items-start justify-between gap-4 ${
+          facelessCharacter
+            ? 'border-emerald-500 bg-emerald-50/70 ring-4 ring-emerald-100 shadow-sm'
+            : 'border-slate-200 bg-slate-50/60 hover:bg-slate-50 hover:border-slate-300'
+        }`}
+      >
+        <div className="flex items-start gap-3 min-w-0">
+          <div
+            className={`w-10 h-10 rounded-2xl flex items-center justify-center shrink-0 transition-colors ${
+              facelessCharacter
+                ? 'bg-emerald-600 text-white'
+                : 'bg-white border border-slate-200 text-emerald-700'
+            }`}
+          >
+            <ShieldCheck className="w-5 h-5" />
+          </div>
+          <div className="space-y-1 min-w-0">
+            <div className="flex flex-wrap items-center gap-2">
+              <h3 className="font-display text-sm sm:text-base font-bold text-slate-900">
+                Karakter Tanpa Mata (Gaya Islami)
+              </h3>
+              {facelessCharacter && (
+                <span className="inline-flex items-center px-2.5 py-0.5 rounded-full bg-emerald-600 text-white text-[10px] font-extrabold uppercase tracking-wider">
+                  Gaya Islami · Tanpa Mata
+                </span>
+              )}
+            </div>
+            <p className="text-xs sm:text-sm text-slate-600 leading-relaxed">
+              Wajah karakter dibuat polos tanpa mata, hidung, dan mulut sesuai kaidah ilustrasi Islami. Ekspresi disampaikan lewat gerak tubuh dan suara.
+            </p>
+          </div>
+        </div>
+
+        <span
+          aria-hidden="true"
+          className={`relative inline-flex h-7 w-12 shrink-0 items-center rounded-full transition-colors mt-1 ${
+            facelessCharacter ? 'bg-emerald-600' : 'bg-slate-300'
+          }`}
+        >
+          <span
+            className={`inline-block h-5 w-5 transform rounded-full bg-white shadow transition-transform ${
+              facelessCharacter ? 'translate-x-6' : 'translate-x-1'
+            }`}
+          />
+        </span>
+      </button>
 
       {/* Natural Flow Action Bar (Selalu tampil di mobile & desktop) */}
       <div className="flex flex-col-reverse sm:flex-row items-stretch sm:items-center justify-between gap-2.5 pt-4 border-t border-slate-100">

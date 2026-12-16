@@ -132,6 +132,7 @@ function normalizeStoryboard(raw: unknown): Storyboard {
     safety_passed: sb.safety_passed !== false,
     safety_reason: sb.safety_reason ? toSafeString(sb.safety_reason) : undefined,
     production_mode: sb.production_mode === 'episode' ? 'episode' : 'single',
+    faceless_character: Boolean(sb.faceless_character),
     title: sb.title ? toSafeString(sb.title) : undefined,
     visual_style: sb.visual_style ? toSafeString(sb.visual_style) : undefined,
     camera: sb.camera ? toSafeString(sb.camera) : undefined,
@@ -267,7 +268,8 @@ export async function enhanceStudioPrompt(
     body: JSON.stringify({
       ...payload,
       duration: 8,
-      mode: payload.mode || 'single'
+      mode: payload.mode || 'single',
+      facelessCharacter: Boolean(payload.facelessCharacter)
     })
   });
   const raw = await handleJsonResponse<Record<string, any>>(
@@ -295,7 +297,8 @@ export async function enhanceEpisodeStoryboard(
     headers: buildHeaders({ 'Content-Type': 'application/json' }),
     body: JSON.stringify({
       ...payload,
-      duration: 8
+      duration: 8,
+      facelessCharacter: Boolean(payload.facelessCharacter)
     })
   });
   const raw = await handleJsonResponse<Record<string, any>>(

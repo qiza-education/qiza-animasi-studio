@@ -58,6 +58,7 @@ import { formatBibleSummary } from './Step1Idea';
 interface EpisodeDirectorRenderProps {
   idea: string;
   style: string;
+  facelessCharacter?: boolean;
   voice: string;
   mood: string;
   duration: VideoDuration;
@@ -103,6 +104,7 @@ function slugifyMp4(title?: string): string {
 export const EpisodeDirectorRender: React.FC<EpisodeDirectorRenderProps> = ({
   idea,
   style,
+  facelessCharacter = false,
   voice,
   mood,
   duration,
@@ -192,7 +194,8 @@ export const EpisodeDirectorRender: React.FC<EpisodeDirectorRenderProps> = ({
         duration,
         aspectRatio,
         sceneCount: episodeSceneCount,
-        previousCharacterBible
+        previousCharacterBible,
+        facelessCharacter
       });
 
       if (unmountedRef.current) return;
@@ -918,6 +921,11 @@ export const EpisodeDirectorRender: React.FC<EpisodeDirectorRenderProps> = ({
                 <span className="px-2.5 py-0.5 rounded-full bg-indigo-100 text-indigo-800 border border-indigo-200 text-[10px] font-extrabold uppercase tracking-wider">
                   Naskah Episode Berkelanjutan
                 </span>
+                {facelessCharacter && (
+                  <span className="px-2.5 py-0.5 rounded-full bg-emerald-100 text-emerald-800 border border-emerald-200 text-[10px] font-extrabold uppercase tracking-wider">
+                    Tanpa Mata (Islami)
+                  </span>
+                )}
               </div>
               <span className="text-xs font-bold text-slate-500 flex items-center gap-1 tabular-nums">
                 <Clock className="w-3.5 h-3.5" />
