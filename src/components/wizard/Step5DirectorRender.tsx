@@ -67,6 +67,7 @@ interface Step5DirectorRenderProps {
   style: string;
   facelessCharacter?: boolean;
   voice: string;
+  noMusic?: boolean;
   mood: string;
   duration: VideoDuration;
   aspectRatio: VideoAspectRatio;
@@ -97,6 +98,7 @@ export const Step5DirectorRender: React.FC<Step5DirectorRenderProps> = ({
   style,
   facelessCharacter = false,
   voice,
+  noMusic = false,
   mood,
   duration,
   aspectRatio,
@@ -118,6 +120,7 @@ export const Step5DirectorRender: React.FC<Step5DirectorRenderProps> = ({
         style={style}
         facelessCharacter={facelessCharacter}
         voice={voice}
+        noMusic={noMusic}
         mood={mood}
         duration={duration}
         aspectRatio={aspectRatio}
@@ -195,7 +198,8 @@ export const Step5DirectorRender: React.FC<Step5DirectorRenderProps> = ({
         aspectRatio,
         previousCharacterBible,
         mode: 'single',
-        facelessCharacter
+        facelessCharacter,
+        noMusic
       });
 
       const fallbackModel = `veo-3.1-lite-8s-${aspectRatio}`;
@@ -851,6 +855,11 @@ export const Step5DirectorRender: React.FC<Step5DirectorRenderProps> = ({
                 {facelessCharacter && (
                   <span className="px-2.5 py-0.5 rounded-full bg-emerald-100 text-emerald-800 border border-emerald-200 text-[10px] font-extrabold uppercase tracking-wider">
                     Tanpa Mata (Islami)
+                  </span>
+                )}
+                {noMusic && (
+                  <span className="px-2.5 py-0.5 rounded-full bg-emerald-100 text-emerald-800 border border-emerald-200 text-[10px] font-extrabold uppercase tracking-wider">
+                    Tanpa Musik (Islami)
                   </span>
                 )}
               </div>

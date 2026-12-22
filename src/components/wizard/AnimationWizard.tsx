@@ -74,6 +74,7 @@ export const AnimationWizard: React.FC<AnimationWizardProps> = ({
   const [style, setStyle] = useState('3D Pixar Cartoon');
   const [facelessCharacter, setFacelessCharacter] = useState(false);
   const [voice, setVoice] = useState('Anak Indonesia Ceria');
+  const [noMusic, setNoMusic] = useState(false);
   const [aspectRatio, setAspectRatio] = useState<VideoAspectRatio>('landscape');
   const duration: VideoDuration = 8;
   const [productionMode, setProductionMode] = useState<ProductionMode>('single');
@@ -197,7 +198,9 @@ export const AnimationWizard: React.FC<AnimationWizardProps> = ({
             {step === 3 && (
               <Step3VoiceCards
                 selectedVoice={voice}
+                noMusic={noMusic}
                 onSelectVoice={setVoice}
+                onToggleNoMusic={setNoMusic}
                 onBack={() => goToStep(2)}
                 onNext={() => goToStep(4)}
               />
@@ -309,6 +312,11 @@ export const AnimationWizard: React.FC<AnimationWizardProps> = ({
                   <span className="font-bold text-slate-800 mt-0.5 block truncate">
                     {voice}
                   </span>
+                  {noMusic && (
+                    <span className="mt-1 inline-flex items-center px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 border border-emerald-200 text-[10px] font-extrabold">
+                      Tanpa Musik (Islami)
+                    </span>
+                  )}
                 </div>
               </div>
 
@@ -345,6 +353,7 @@ export const AnimationWizard: React.FC<AnimationWizardProps> = ({
           style={style}
           facelessCharacter={facelessCharacter}
           voice={voice}
+          noMusic={noMusic}
           mood={mood}
           duration={duration}
           aspectRatio={aspectRatio}

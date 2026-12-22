@@ -15,8 +15,10 @@ import {
   GraduationCap,
   Mic,
   Music,
+  ShieldCheck,
   Smile,
-  Volume2
+  Volume2,
+  VolumeX
 } from 'lucide-react';
 import { MEDIA_ASSETS } from '../../config/mediaAssets';
 import { VoicePreviewPreset } from '../../types';
@@ -25,7 +27,9 @@ import { AssetImage } from '../AssetImage';
 
 interface Step3VoiceCardsProps {
   selectedVoice: string;
+  noMusic: boolean;
   onSelectVoice: (voiceValue: string) => void;
+  onToggleNoMusic: (next: boolean) => void;
   onBack: () => void;
   onNext: () => void;
 }
@@ -108,7 +112,9 @@ const VOICE_CARDS: VoiceCardOption[] = [
 
 export const Step3VoiceCards: React.FC<Step3VoiceCardsProps> = ({
   selectedVoice,
+  noMusic,
   onSelectVoice,
+  onToggleNoMusic,
   onBack,
   onNext
 }) => {
@@ -225,6 +231,59 @@ export const Step3VoiceCards: React.FC<Step3VoiceCardsProps> = ({
           );
         })}
       </div>
+
+      {/* Saklar Tanpa Musik (Gaya Islami) */}
+      <button
+        type="button"
+        role="switch"
+        aria-checked={noMusic}
+        onClick={() => onToggleNoMusic(!noMusic)}
+        className={`w-full p-4 sm:p-5 rounded-2xl sm:rounded-3xl border-2 text-left transition-all cursor-pointer flex items-start justify-between gap-4 ${
+          noMusic
+            ? 'border-emerald-500 bg-emerald-50/70 ring-4 ring-emerald-100 shadow-sm'
+            : 'border-slate-200 bg-slate-50/60 hover:bg-slate-50 hover:border-slate-300'
+        }`}
+      >
+        <div className="flex items-start gap-3 min-w-0">
+          <div
+            className={`w-10 h-10 rounded-2xl flex items-center justify-center shrink-0 transition-colors ${
+              noMusic
+                ? 'bg-emerald-600 text-white'
+                : 'bg-white border border-slate-200 text-emerald-700'
+            }`}
+          >
+            {noMusic ? <VolumeX className="w-5 h-5" /> : <ShieldCheck className="w-5 h-5" />}
+          </div>
+          <div className="space-y-1 min-w-0">
+            <div className="flex flex-wrap items-center gap-2">
+              <h3 className="font-display text-sm sm:text-base font-bold text-slate-900">
+                Tanpa Musik (Gaya Islami)
+              </h3>
+              {noMusic && (
+                <span className="inline-flex items-center px-2.5 py-0.5 rounded-full bg-emerald-600 text-white text-[10px] font-extrabold uppercase tracking-wider">
+                  Gaya Islami · Tanpa Musik
+                </span>
+              )}
+            </div>
+            <p className="text-xs sm:text-sm text-slate-600 leading-relaxed">
+              Suara dialog/narasi dan efek suara alam yang lembut (langkah kaki, angin, burung, air) tetap aktif, sementara musik latar, instrumen, lagu, melodi, dan denting lonceng dinonaktifkan.
+            </p>
+          </div>
+        </div>
+
+        <span
+          aria-hidden="true"
+          className={`relative inline-flex h-7 w-12 shrink-0 items-center rounded-full transition-colors mt-1 ${
+            noMusic ? 'bg-emerald-600' : 'bg-slate-300'
+          }`}
+        >
+          <span
+            className={`inline-block h-5 w-5 transform rounded-full bg-white shadow transition-transform ${
+              noMusic ? 'translate-x-6' : 'translate-x-1'
+            }`}
+          />
+        </span>
+      </button>
 
       {/* Natural Flow Action Bar (Selalu tampil di mobile & desktop) */}
       <div className="flex flex-col-reverse sm:flex-row items-stretch sm:items-center justify-between gap-2.5 pt-4 border-t border-slate-100">

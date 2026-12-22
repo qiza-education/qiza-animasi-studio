@@ -561,6 +561,9 @@ interface VoiceAcousticProfile {
 const FACELESS_CHARACTER_DIRECTIVE =
   'Islamic faceless character design, smooth blank face with zero eyes, no eyebrows, no nose, no mouth; emotion via body posture and gestures';
 
+const NO_MUSIC_DIRECTIVE =
+  'AUDIO RULE: Dry close-mic spoken voiceover and subtle natural foley SFX only (footsteps, wind, water, birds, cloth rustle). Zero background music, zero musical score, zero instruments, zero singing/humming/whistling, zero chimes or rhythmic beats; clean silence between spoken lines.';
+
 const VOICE_LOCK_DIRECTIVE =
   'same speaker voice, age, gender, pitch, close-mic timbre across all scenes';
 
@@ -607,6 +610,20 @@ function stripFacialFeatureTerms(input: string): string {
     .replace(/\s*,\s*,+/g, ',')
     .replace(/\s+/g, ' ')
     .replace(/^[\s,]+|[\s,]+$/g, '')
+    .trim();
+}
+
+function stripMusicTerms(text: string): string {
+  return String(text || '')
+    .replace(
+      /\b(background\s+music|musical\s+score|bgm|music|musical|soundtrack|score|orchestra|orchestral|melody|melodic|song|songs|singing|jingle|lullaby|nasheed|humming|whistling|chime|chimes|bell|bells|piano|guitar|ukulele|violin|strings|flute|harp|drums|drumbeat|percussion|beat|beats|rhythm|rhythmic|synth|synthesizer|instrumental|upbeat|tune|tunes|acoustic)\b/gi,
+      ''
+    )
+    .replace(/\b(and|with|plus|or)\s*(?=[,.;:!?]|$)/gi, '')
+    .replace(/\s*,\s*,+/g, ',')
+    .replace(/\s+([,.;:!?])/g, '$1')
+    .replace(/\s+/g, ' ')
+    .replace(/^[\s,.;:]+|[\s,.;:]+$/g, '')
     .trim();
 }
 
@@ -709,6 +726,7 @@ interface BuildCinematicVeoPromptParams {
   voice: string;
   mood: string;
   facelessCharacter?: boolean;
+  noMusic?: boolean;
   characterVisualLock: string;
   worldVisualLock: string;
   cameraFraming: string;
@@ -723,10 +741,16 @@ function buildCinematicVeoPrompt(params: BuildCinematicVeoPromptParams): string 
   const aspectText =
     params.aspectRatio === 'landscape' ? '16:9 widescreen' : '9:16 vertical';
   const rawStyleProfile = resolveStyleRenderProfile(params.style);
-  const styleProfile = params.facelessCharacter
+  const styleWithoutFace = params.facelessCharacter
     ? stripFacialFeatureTerms(rawStyleProfile)
     : rawStyleProfile;
+  const styleProfile = params.noMusic
+    ? stripMusicTerms(styleWithoutFace)
+    : styleWithoutFace;
   const voiceProfile = resolveVoiceAcousticProfile(params.voice);
+  const voiceSignature = params.noMusic
+    ? stripMusicTerms(voiceProfile.signature)
+    : voiceProfile.signature;
   const camera = cleanProseFragment(params.cameraFraming) || 'Smooth eye-level shot';
   const rawCharDna = cleanProseFragment(params.characterVisualLock);
   const charDna = params.facelessCharacter
@@ -740,26 +764,42 @@ function buildCinematicVeoPrompt(params: BuildCinematicVeoPromptParams): string 
   const dedupedRawAction = rawCharDna
     ? rawAction.split(rawCharDna).join('The subject').replace(/\s+/g, ' ').trim()
     : rawAction;
-  const action = params.facelessCharacter
+  const actionNoFace = params.facelessCharacter
     ? stripFacialFeatureTerms(dedupedRawAction)
     : dedupedRawAction;
+  const action = params.noMusic ? stripMusicTerms(actionNoFace) : actionNoFace;
   const cleanedDialogue = trimDialogueForDuration(params.dialogue || '', params.duration);
-  const cleanedSfx =
-    cleanProseFragment(params.sfxAndMusic) ||
-    `light ${cleanProseFragment(params.mood).toLowerCase() || 'cheerful'} music and soft ambient SFX`;
+  const rawSfx = cleanProseFragment(params.sfxAndMusic);
+  const sanitizedSfx = params.noMusic ? stripMusicTerms(rawSfx) : rawSfx;
+  const cleanedSfx = params.noMusic
+    ? sanitizedSfx && sanitizedSfx.length >= 6
+      ? sanitizedSfx
+      : 'subtle natural foley (footsteps, wind, birds, cloth rustle)'
+    : sanitizedSfx ||
+      `light ${cleanProseFragment(params.mood).toLowerCase() || 'cheerful'} music and soft ambient SFX`;
 
   const opener = `A ${aspectText} ${camera.charAt(0).toLowerCase() + camera.slice(1)} captures ${charDna} in ${worldDna}.`;
   const styleSentence = `Style: ${styleProfile}.`;
 
-  let audioSentence = `Music/SFX: ${cleanedSfx}.`;
+  let audioSentence = params.noMusic
+    ? `Natural SFX: ${cleanedSfx}. ${NO_MUSIC_DIRECTIVE}`
+    : `Music/SFX: ${cleanedSfx}.`;
   if (params.facelessCharacter && voiceProfile.speechMode !== 'instrumental' && cleanedDialogue) {
-    audioSentence = `Close-mic voiceover (zero mouth movement) in ${voiceProfile.signature}: "${cleanedDialogue}". SFX: ${cleanedSfx}.`;
+    audioSentence = `Close-mic voiceover (zero mouth movement) in ${voiceSignature}: "${cleanedDialogue}". ${
+      params.noMusic ? `Natural SFX: ${cleanedSfx}. ${NO_MUSIC_DIRECTIVE}` : `SFX: ${cleanedSfx}.`
+    }`;
   } else if (voiceProfile.speechMode === 'on_screen_lip_sync' && cleanedDialogue) {
-    audioSentence = `On-screen voice with lip-sync in ${voiceProfile.signature}: "${cleanedDialogue}". SFX: ${cleanedSfx}.`;
+    audioSentence = `On-screen voice with lip-sync in ${voiceSignature}: "${cleanedDialogue}". ${
+      params.noMusic ? `Natural SFX: ${cleanedSfx}. ${NO_MUSIC_DIRECTIVE}` : `SFX: ${cleanedSfx}.`
+    }`;
   } else if (voiceProfile.speechMode === 'off_screen_narration' && cleanedDialogue) {
-    audioSentence = `Off-screen narration in ${voiceProfile.signature}: "${cleanedDialogue}". SFX: ${cleanedSfx}.`;
+    audioSentence = `Off-screen narration in ${voiceSignature}: "${cleanedDialogue}". ${
+      params.noMusic ? `Natural SFX: ${cleanedSfx}. ${NO_MUSIC_DIRECTIVE}` : `SFX: ${cleanedSfx}.`
+    }`;
   } else if (voiceProfile.speechMode !== 'instrumental') {
-    audioSentence = `SFX: ${cleanedSfx}.`;
+    audioSentence = params.noMusic
+      ? `Natural SFX: ${cleanedSfx}. ${NO_MUSIC_DIRECTIVE}`
+      : `SFX: ${cleanedSfx}.`;
   }
 
   const qualityAnchor = params.facelessCharacter
@@ -799,6 +839,7 @@ app.post('/api/studio/prompts/enhance', requireQizaSession, async (req: Request,
   const body = req.body && typeof req.body === 'object' ? { ...req.body } : {};
   const mode: 'single' | 'episode' = body.mode === 'episode' ? 'episode' : 'single';
   const facelessCharacter = Boolean(body.facelessCharacter);
+  const noMusic = Boolean(body.noMusic);
   const duration = 8 as const;
   const aspectRatio: 'landscape' | 'portrait' =
     body.aspectRatio === 'portrait' ? 'portrait' : 'landscape';
@@ -808,9 +849,12 @@ app.post('/api/studio/prompts/enhance', requireQizaSession, async (req: Request,
   const fallbackModel = `veo-3.1-lite-8s-${aspectRatio}`;
 
   const rawIdea = String(body.idea || '').trim();
+  const noMusicRule = noMusic
+    ? ' Strictly no background music, BGM, melody, or instrument cues; output only spoken dialogue/narration and concrete natural foley/ambience.'
+    : '';
   const singleShotGuide =
     mode === 'single' && rawIdea
-      ? `${rawIdea} — Focus on one self-contained 8-second shot with smooth opening motion, clear core action, and a warm closing expression with natural dialogue.`
+      ? `${rawIdea} — Focus on one self-contained 8-second shot with smooth opening motion, clear core action, and a warm closing expression with natural dialogue.${noMusicRule}`
       : rawIdea;
 
   try {
@@ -862,15 +906,19 @@ app.post('/api/studio/prompts/enhance', requireQizaSession, async (req: Request,
     const cameraFraming =
       cleanProseFragment(sb.camera) ||
       'Expressive eye-level medium shot with smooth gentle tracking';
-    const actionDesc =
+    const rawActionDesc =
       cleanProseFragment(sb.action) ||
       `The character performs one clear, joyful action based on "${cleanProseFragment(rawIdea)}" from start to finish.`;
+    const actionDesc = noMusic ? stripMusicTerms(rawActionDesc) : rawActionDesc;
     const sbAudio = sb.audio && typeof sb.audio === 'object' ? (sb.audio as Record<string, any>) : {};
     const dialogueText = trimDialogueForDuration(
       cleanProseFragment(sbAudio.dialogue),
       duration
     );
-    const sfxText = cleanProseFragment(sbAudio.sfx_and_music);
+    const rawSfxText = cleanProseFragment(sbAudio.sfx_and_music);
+    const sfxText = noMusic
+      ? stripMusicTerms(rawSfxText) || 'Efek suara alam lembut (angin, langkah kaki, burung)'
+      : rawSfxText;
 
     const compiledVeoPrompt = buildCinematicVeoPrompt({
       mode,
@@ -880,6 +928,7 @@ app.post('/api/studio/prompts/enhance', requireQizaSession, async (req: Request,
       voice,
       mood,
       facelessCharacter,
+      noMusic,
       characterVisualLock: charLock,
       worldVisualLock: worldLock,
       cameraFraming,
@@ -888,15 +937,18 @@ app.post('/api/studio/prompts/enhance', requireQizaSession, async (req: Request,
       sfxAndMusic: sfxText
     });
 
+    const baseVisualStyle = facelessCharacter
+      ? stripFacialFeatureTerms(resolveStyleRenderProfile(style))
+      : resolveStyleRenderProfile(style);
+
     return res.json({
       ...parsed,
       storyboard: {
         ...sb,
         production_mode: mode,
         faceless_character: facelessCharacter,
-        visual_style: facelessCharacter
-          ? stripFacialFeatureTerms(resolveStyleRenderProfile(style))
-          : resolveStyleRenderProfile(style),
+        no_music: noMusic,
+        visual_style: noMusic ? stripMusicTerms(baseVisualStyle) : baseVisualStyle,
         camera: cameraFraming,
         action: actionDesc,
         world_setting: worldLock,
@@ -939,17 +991,21 @@ app.post('/api/studio/episodes/storyboard', requireQizaSession, async (req: Requ
   const voice = String(req.body?.voice || 'Anak Indonesia Ceria');
   const mood = String(req.body?.mood || 'Ceria & Lucu');
   const facelessCharacter = Boolean(req.body?.facelessCharacter);
+  const noMusic = Boolean(req.body?.noMusic);
   const recommendedModel = `veo-3.1-lite-8s-${aspectRatio}`;
 
   let baseSb: Record<string, any> = {};
   let runningBible: unknown = req.body?.previousCharacterBible ?? null;
 
   try {
+    const episodeEnhanceIdea = noMusic
+      ? `${rawIdea} — Strictly no background music, BGM, melody, or instrument cues; output only spoken dialogue/narration and concrete natural foley/ambience.`
+      : rawIdea;
     const upstream = await fetch(`${KEEPS_API_URL}/api/v1/prompts/enhance`, {
       method: 'POST',
       headers: buildKeepsHeaders({ 'Content-Type': 'application/json' }),
       body: JSON.stringify({
-        idea: rawIdea,
+        idea: episodeEnhanceIdea,
         style,
         voice,
         mood,
@@ -1005,9 +1061,10 @@ app.post('/api/studio/episodes/storyboard', requireQizaSession, async (req: Requ
       : 'Episode Petualangan Animasi';
   const episodeSeed = Math.floor(100000 + Math.random() * 900000);
   const rawVisualStyle = resolveStyleRenderProfile(style);
-  const visualStyle = facelessCharacter
+  const visualStyleNoFace = facelessCharacter
     ? stripFacialFeatureTerms(rawVisualStyle)
     : rawVisualStyle;
+  const visualStyle = noMusic ? stripMusicTerms(visualStyleNoFace) : visualStyleNoFace;
   const characterVisualDna = buildCharacterVisualDna(runningBible, rawIdea, facelessCharacter);
   const worldVisualDna = buildWorldVisualDna(baseSb.world_setting, rawIdea, mood);
   const voiceProfile = resolveVoiceAcousticProfile(voice);
@@ -1016,9 +1073,11 @@ app.post('/api/studio/episodes/storyboard', requireQizaSession, async (req: Requ
     baseSb.audio && typeof baseSb.audio === 'object'
       ? (baseSb.audio as Record<string, any>)
       : {};
-  const sfxMusic =
-    cleanProseFragment(baseAudio.sfx_and_music) ||
-    `lighthearted ${cleanProseFragment(mood).toLowerCase() || 'playful'} orchestral score and crisp cartoon foley`;
+  const rawSfxMusic = cleanProseFragment(baseAudio.sfx_and_music);
+  const sfxMusic = noMusic
+    ? stripMusicTerms(rawSfxMusic) || 'subtle natural foley (footsteps, wind, birds, cloth rustle)'
+    : rawSfxMusic ||
+      `lighthearted ${cleanProseFragment(mood).toLowerCase() || 'playful'} orchestral score and crisp cartoon foley`;
 
   type EpisodeActSpec = {
     actLabel: string;
@@ -1091,6 +1150,7 @@ app.post('/api/studio/episodes/storyboard', requireQizaSession, async (req: Requ
       voice,
       mood,
       facelessCharacter,
+      noMusic,
       characterVisualLock: characterVisualDna,
       worldVisualLock: worldVisualDna,
       cameraFraming: act.camera,
@@ -1109,6 +1169,7 @@ app.post('/api/studio/episodes/storyboard', requireQizaSession, async (req: Requ
         safety_passed: true,
         production_mode: 'episode',
         faceless_character: facelessCharacter,
+        no_music: noMusic,
         title: `${episodeTitle} — ${act.actLabel}`,
         visual_style: visualStyle,
         camera: `${act.shotType} — ${act.camera}`,
@@ -1130,6 +1191,7 @@ app.post('/api/studio/episodes/storyboard', requireQizaSession, async (req: Requ
     safety_passed: true,
     episodeSeed,
     facelessCharacter,
+    noMusic,
     characterVisualDna,
     worldVisualDna,
     voiceAcousticSignature: voiceProfile.signature,

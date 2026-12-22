@@ -43,6 +43,7 @@ export interface EnhancePromptPayload {
   previousCharacterBible: CharacterBible;
   mode?: ProductionMode;
   facelessCharacter?: boolean;
+  noMusic?: boolean;
 }
 
 export interface StoryboardAudio {
@@ -56,6 +57,7 @@ export interface Storyboard {
   safety_reason?: string;
   production_mode?: ProductionMode;
   faceless_character?: boolean;
+  no_music?: boolean;
   title?: string;
   visual_style?: string;
   camera?: string;
@@ -82,6 +84,7 @@ export interface EnhanceEpisodePayload {
   sceneCount: EpisodeSceneCount;
   previousCharacterBible: CharacterBible;
   facelessCharacter?: boolean;
+  noMusic?: boolean;
 }
 
 export interface EpisodeStoryboardScene {
@@ -102,6 +105,7 @@ export interface EnhanceEpisodeResponse {
   voiceAcousticSignature?: string;
   voiceSpeechMode?: 'on_screen_lip_sync' | 'off_screen_narration' | 'instrumental';
   facelessCharacter?: boolean;
+  noMusic?: boolean;
   character_bible: CharacterBible;
   world_setting?: string;
   recommendedModel: string;
