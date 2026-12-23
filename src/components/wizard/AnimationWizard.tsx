@@ -28,10 +28,18 @@ import {
   EpisodeSceneCount,
   ProductionMode,
   ProjectSceneRecord,
+  StoryDna,
   VideoAspectRatio,
   VideoDuration
 } from '../../types';
 import { stopVoicePreview } from '../../utils/audioSynthesizer';
+import {
+  DEFAULT_STORY_DNA,
+  GENRE_MOOD_LABELS,
+  loadRecentStoryDnaHistory,
+  resolveStoryDnaForGeneration,
+  saveResolvedStoryDnaToHistory
+} from '../../utils/storyDna';
 import { Step1Idea } from './Step1Idea';
 import { Step2StyleCards } from './Step2StyleCards';
 import { Step3VoiceCards } from './Step3VoiceCards';
@@ -70,7 +78,11 @@ export const AnimationWizard: React.FC<AnimationWizardProps> = ({
   const [maxVisitedStep, setMaxVisitedStep] = useState<WizardStep>(1);
 
   const [idea, setIdea] = useState('');
-  const [mood, setMood] = useState('Ceria & Lucu');
+  const [storyDna, setStoryDna] = useState<StoryDna>(DEFAULT_STORY_DNA);
+  const [recentStoryDna, setRecentStoryDna] = useState<StoryDna[]>(() =>
+    loadRecentStoryDnaHistory()
+  );
+  const [resolvedStoryDna, setResolvedStoryDna] = useState<StoryDna | null>(null);
   const [style, setStyle] = useState('3D Pixar Cartoon');
   const [facelessCharacter, setFacelessCharacter] = useState(false);
   const [voice, setVoice] = useState('Anak Indonesia Ceria');
@@ -92,6 +104,9 @@ export const AnimationWizard: React.FC<AnimationWizardProps> = ({
       setMaxVisitedStep(next);
     }
     if (next === 5) {
+      const nextResolved = resolveStoryDnaForGeneration(storyDna, recentStoryDna, noMusic);
+      setResolvedStoryDna(nextResolved);
+      setRecentStoryDna(saveResolvedStoryDnaToHistory(nextResolved));
       setStep5RunKey((k) => k + 1);
     }
     window.scrollTo({ top: 0, behavior: 'smooth' });
@@ -174,11 +189,11 @@ export const AnimationWizard: React.FC<AnimationWizardProps> = ({
             {step === 1 && (
               <Step1Idea
                 idea={idea}
-                mood={mood}
+                storyDna={storyDna}
                 sceneNumber={sceneNumber}
                 previousCharacterBible={previousCharacterBible}
                 onChangeIdea={setIdea}
-                onChangeMood={setMood}
+                onChangeStoryDna={setStoryDna}
                 onResetCharacter={handleResetCharacter}
                 onNext={() => goToStep(2)}
               />
@@ -305,6 +320,15 @@ export const AnimationWizard: React.FC<AnimationWizardProps> = ({
                 </div>
 
                 <div className="pt-2 border-t border-slate-100">
+                  <span className="text-slate-400 font-bold block">
+                    Genre &amp; Story DNA
+                  </span>
+                  <span className="font-bold text-slate-800 mt-0.5 block truncate">
+                    {GENRE_MOOD_LABELS[storyDna.genre_mood]}
+                  </span>
+                </div>
+
+                <div className="pt-2 border-t border-slate-100">
                   <span className="text-slate-400 font-bold flex items-center gap-1">
                     <Mic className="w-3 h-3 text-emerald-500" />
                     Karakter Suara
@@ -354,7 +378,8 @@ export const AnimationWizard: React.FC<AnimationWizardProps> = ({
           facelessCharacter={facelessCharacter}
           voice={voice}
           noMusic={noMusic}
-          mood={mood}
+          mood={GENRE_MOOD_LABELS[(resolvedStoryDna || storyDna).genre_mood]}
+          storyDna={resolvedStoryDna || resolveStoryDnaForGeneration(storyDna, recentStoryDna, noMusic)}
           duration={duration}
           aspectRatio={aspectRatio}
           sceneNumber={sceneNumber}

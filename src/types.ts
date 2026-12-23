@@ -13,6 +13,49 @@ export type ProductionMode = 'single' | 'episode';
 
 export type EpisodeSceneCount = 2 | 3 | 4;
 
+export type AudienceTone = 'all_ages_clean' | 'kids_workshop' | 'teen_general';
+
+export type GenreMood =
+  | 'auto_vary'
+  | 'komedi_absurd'
+  | 'slice_of_life_cozy'
+  | 'misteri_ringan'
+  | 'action_cepat'
+  | 'dokumenter_parodi'
+  | 'plot_twist'
+  | 'drama_singkat';
+
+export type StoryArc =
+  | 'auto_vary'
+  | 'in_medias_res'
+  | 'fail_to_twist'
+  | 'pov_monolog'
+  | 'silent_visual'
+  | 'twist_ending';
+
+export type AudioMode =
+  | 'auto_vary'
+  | 'dialog_karakter'
+  | 'narator_datar'
+  | 'narator_dramatis'
+  | 'silent_foley';
+
+export type MusicDirection =
+  | 'auto_vary'
+  | 'none_ambient'
+  | 'minimal_tension'
+  | 'dry_comedy_hits'
+  | 'cozy_acoustic'
+  | 'dynamic_switch';
+
+export interface StoryDna {
+  audience_tone: AudienceTone;
+  genre_mood: GenreMood;
+  story_arc: StoryArc;
+  audio_mode: AudioMode;
+  music_direction: MusicDirection;
+}
+
 export type CharacterBible = Record<string, unknown> | string | null;
 
 export interface QizaStudent {
@@ -44,6 +87,7 @@ export interface EnhancePromptPayload {
   mode?: ProductionMode;
   facelessCharacter?: boolean;
   noMusic?: boolean;
+  story_dna?: StoryDna;
 }
 
 export interface StoryboardAudio {
@@ -58,6 +102,16 @@ export interface Storyboard {
   production_mode?: ProductionMode;
   faceless_character?: boolean;
   no_music?: boolean;
+  story_dna?: StoryDna;
+  scene_number?: number;
+  pacing?: string;
+  camera_shot?: string;
+  action_beat?: string;
+  emotion_shift?: string;
+  dialogue_or_vo?: string;
+  sfx_ambience?: string;
+  music_cue?: string;
+  video_prompt?: string;
   title?: string;
   visual_style?: string;
   camera?: string;
@@ -70,6 +124,7 @@ export interface Storyboard {
 
 export interface EnhancePromptResponse {
   storyboard: Storyboard;
+  story_dna?: StoryDna;
   recommendedModel: string;
   meta?: Record<string, unknown>;
 }
@@ -85,12 +140,22 @@ export interface EnhanceEpisodePayload {
   previousCharacterBible: CharacterBible;
   facelessCharacter?: boolean;
   noMusic?: boolean;
+  story_dna?: StoryDna;
 }
 
 export interface EpisodeStoryboardScene {
   sceneNumber: number;
+  scene_number?: number;
   actLabel: string;
   shotType?: string;
+  pacing?: string;
+  camera_shot?: string;
+  action_beat?: string;
+  emotion_shift?: string;
+  dialogue_or_vo?: string;
+  sfx_ambience?: string;
+  music_cue?: string;
+  video_prompt?: string;
   storyboard: Storyboard;
   recommendedModel: string;
 }
@@ -99,6 +164,7 @@ export interface EnhanceEpisodeResponse {
   title: string;
   safety_passed: boolean;
   safety_reason?: string;
+  story_dna?: StoryDna;
   episodeSeed?: number;
   characterVisualDna?: string;
   worldVisualDna?: string;

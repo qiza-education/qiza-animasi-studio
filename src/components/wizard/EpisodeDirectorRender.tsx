@@ -49,10 +49,17 @@ import {
   EpisodeSceneCount,
   ProjectSceneRecord,
   Storyboard,
+  StoryDna,
   VideoAspectRatio,
   VideoDuration
 } from '../../types';
 import { playCelebrationFanfare } from '../../utils/audioSynthesizer';
+import {
+  AUDIO_MODE_LABELS,
+  GENRE_MOOD_LABELS,
+  MUSIC_DIRECTION_LABELS,
+  STORY_ARC_LABELS
+} from '../../utils/storyDna';
 import { formatBibleSummary } from './Step1Idea';
 
 interface EpisodeDirectorRenderProps {
@@ -62,6 +69,7 @@ interface EpisodeDirectorRenderProps {
   voice: string;
   noMusic?: boolean;
   mood: string;
+  storyDna?: StoryDna;
   duration: VideoDuration;
   aspectRatio: VideoAspectRatio;
   episodeSceneCount: EpisodeSceneCount;
@@ -109,6 +117,7 @@ export const EpisodeDirectorRender: React.FC<EpisodeDirectorRenderProps> = ({
   voice,
   noMusic = false,
   mood,
+  storyDna,
   duration,
   aspectRatio,
   episodeSceneCount,
@@ -125,7 +134,8 @@ export const EpisodeDirectorRender: React.FC<EpisodeDirectorRenderProps> = ({
   const [enhanceError, setEnhanceError] = useState('');
   const [safetyBlockedReason, setSafetyBlockedReason] = useState('');
 
-  const [episodeTitle, setEpisodeTitle] = useState('Episode Petualangan Animasi');
+  const [episodeTitle, setEpisodeTitle] = useState('Episode Animasi');
+  const [resolvedDna, setResolvedDna] = useState<StoryDna | undefined>(storyDna);
   const [episodeSeed, setEpisodeSeed] = useState<number>(() =>
     Math.floor(100000 + Math.random() * 900000)
   );
@@ -198,7 +208,8 @@ export const EpisodeDirectorRender: React.FC<EpisodeDirectorRenderProps> = ({
         sceneCount: episodeSceneCount,
         previousCharacterBible,
         facelessCharacter,
-        noMusic
+        noMusic,
+        story_dna: storyDna
       });
 
       if (unmountedRef.current) return;
@@ -212,7 +223,10 @@ export const EpisodeDirectorRender: React.FC<EpisodeDirectorRenderProps> = ({
         return;
       }
 
-      setEpisodeTitle(data.title || 'Episode Petualangan Animasi');
+      setEpisodeTitle(data.title || 'Episode Animasi');
+      if (data.story_dna) {
+        setResolvedDna(data.story_dna);
+      }
       if (data.episodeSeed && Number.isInteger(data.episodeSeed) && data.episodeSeed > 0) {
         setEpisodeSeed(data.episodeSeed);
       }
@@ -941,8 +955,24 @@ export const EpisodeDirectorRender: React.FC<EpisodeDirectorRenderProps> = ({
               </span>
             </div>
 
-            {(characterBible || worldSetting) && (
+            {(characterBible || worldSetting || resolvedDna) && (
               <div className="p-3.5 rounded-2xl bg-slate-50 border border-slate-200 text-xs text-slate-600 space-y-2">
+                {resolvedDna && (
+                  <div className="flex flex-wrap gap-1.5">
+                    <span className="px-2 py-0.5 rounded-lg bg-indigo-50 text-indigo-800 border border-indigo-200 text-[10px] font-bold">
+                      {GENRE_MOOD_LABELS[resolvedDna.genre_mood]}
+                    </span>
+                    <span className="px-2 py-0.5 rounded-lg bg-white text-slate-700 border border-slate-200 text-[10px] font-bold">
+                      {STORY_ARC_LABELS[resolvedDna.story_arc]}
+                    </span>
+                    <span className="px-2 py-0.5 rounded-lg bg-white text-slate-700 border border-slate-200 text-[10px] font-bold">
+                      {AUDIO_MODE_LABELS[resolvedDna.audio_mode]}
+                    </span>
+                    <span className="px-2 py-0.5 rounded-lg bg-white text-slate-700 border border-slate-200 text-[10px] font-bold">
+                      {MUSIC_DIRECTION_LABELS[resolvedDna.music_direction]}
+                    </span>
+                  </div>
+                )}
                 {characterBible && (
                   <div>
                     <span className="font-extrabold text-slate-700 uppercase tracking-wider block mb-0.5">
@@ -1025,13 +1055,18 @@ export const EpisodeDirectorRender: React.FC<EpisodeDirectorRenderProps> = ({
                         {sc.storyboard.action || sc.storyboard.title || 'Aksi adegan'}
                       </p>
                       <p className="text-slate-700 leading-relaxed">
-                        <strong className="text-emerald-800">Dialog &amp; Suara:</strong>{' '}
-                        {sc.storyboard.audio?.dialogue
+                        <strong className="text-emerald-800">Dialog / VO &amp; Suara:</strong>{' '}
+                        {sc.storyboard.dialogue_or_vo !== undefined
+                          ? sc.storyboard.dialogue_or_vo
+                            ? `"${sc.storyboard.dialogue_or_vo}"`
+                            : '(Tanpa dialog)'
+                          : sc.storyboard.audio?.dialogue
                           ? `"${sc.storyboard.audio.dialogue}"`
                           : '-'}{' '}
-                        {sc.storyboard.audio?.sfx_and_music
-                          ? `· ${sc.storyboard.audio.sfx_and_music}`
+                        {sc.storyboard.sfx_ambience || sc.storyboard.audio?.sfx_and_music
+                          ? `· ${sc.storyboard.sfx_ambience || sc.storyboard.audio?.sfx_and_music}`
                           : ''}
+                        {sc.storyboard.music_cue ? ` · Music: ${sc.storyboard.music_cue}` : ''}
                       </p>
                     </div>
 

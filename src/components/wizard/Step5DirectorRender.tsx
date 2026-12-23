@@ -52,11 +52,18 @@ import {
   ProductionMode,
   ProjectSceneRecord,
   Storyboard,
+  StoryDna,
   StudioJob,
   VideoAspectRatio,
   VideoDuration
 } from '../../types';
 import { playCelebrationFanfare } from '../../utils/audioSynthesizer';
+import {
+  AUDIO_MODE_LABELS,
+  GENRE_MOOD_LABELS,
+  MUSIC_DIRECTION_LABELS,
+  STORY_ARC_LABELS
+} from '../../utils/storyDna';
 import { EpisodeDirectorRender } from './EpisodeDirectorRender';
 import { formatBibleSummary } from './Step1Idea';
 
@@ -69,6 +76,7 @@ interface Step5DirectorRenderProps {
   voice: string;
   noMusic?: boolean;
   mood: string;
+  storyDna?: StoryDna;
   duration: VideoDuration;
   aspectRatio: VideoAspectRatio;
   sceneNumber: number;
@@ -100,6 +108,7 @@ export const Step5DirectorRender: React.FC<Step5DirectorRenderProps> = ({
   voice,
   noMusic = false,
   mood,
+  storyDna,
   duration,
   aspectRatio,
   sceneNumber,
@@ -122,6 +131,7 @@ export const Step5DirectorRender: React.FC<Step5DirectorRenderProps> = ({
         voice={voice}
         noMusic={noMusic}
         mood={mood}
+        storyDna={storyDna}
         duration={duration}
         aspectRatio={aspectRatio}
         episodeSceneCount={episodeSceneCount}
@@ -199,7 +209,8 @@ export const Step5DirectorRender: React.FC<Step5DirectorRenderProps> = ({
         previousCharacterBible,
         mode: 'single',
         facelessCharacter,
-        noMusic
+        noMusic,
+        story_dna: storyDna
       });
 
       const fallbackModel = `veo-3.1-lite-8s-${aspectRatio}`;
@@ -379,7 +390,7 @@ export const Step5DirectorRender: React.FC<Step5DirectorRenderProps> = ({
         title:
           activeProjectTitle ||
           storyboard?.title ||
-          `Petualangan Animasi (${new Date().toLocaleDateString('id-ID')})`,
+          `Karya Animasi (${new Date().toLocaleDateString('id-ID')})`,
         character_bible: serializedBible,
         scenes: updatedScenes,
         credits_spent: totalCreditsSpent + creditsAdded
@@ -906,6 +917,23 @@ export const Step5DirectorRender: React.FC<Step5DirectorRenderProps> = ({
                   <Music className="w-3.5 h-3.5 text-emerald-600" />
                   <span>Dialog &amp; Suara</span>
                 </div>
+                {storyboard.story_dna && (
+                  <div className="flex flex-wrap gap-1.5 pt-1">
+                    <span className="px-2 py-0.5 rounded-lg bg-indigo-50 text-indigo-800 border border-indigo-200 text-[10px] font-bold">
+                      {GENRE_MOOD_LABELS[storyboard.story_dna.genre_mood]}
+                    </span>
+                    <span className="px-2 py-0.5 rounded-lg bg-slate-100 text-slate-700 border border-slate-200 text-[10px] font-bold">
+                      {STORY_ARC_LABELS[storyboard.story_dna.story_arc]}
+                    </span>
+                    <span className="px-2 py-0.5 rounded-lg bg-slate-100 text-slate-700 border border-slate-200 text-[10px] font-bold">
+                      {AUDIO_MODE_LABELS[storyboard.story_dna.audio_mode]}
+                    </span>
+                    <span className="px-2 py-0.5 rounded-lg bg-slate-100 text-slate-700 border border-slate-200 text-[10px] font-bold">
+                      {MUSIC_DIRECTION_LABELS[storyboard.story_dna.music_direction]}
+                    </span>
+                  </div>
+                )}
+
                 <div className="space-y-1 text-xs">
                   <p>
                     <strong className="text-emerald-800">Suara:</strong>{' '}
@@ -914,17 +942,25 @@ export const Step5DirectorRender: React.FC<Step5DirectorRenderProps> = ({
                     </span>
                   </p>
                   <p>
-                    <strong className="text-emerald-800">Dialog:</strong>{' '}
+                    <strong className="text-emerald-800">Dialog / VO:</strong>{' '}
                     <span className="text-slate-800 font-medium">
-                      {storyboard.audio?.dialogue || '-'}
+                      {storyboard.dialogue_or_vo !== undefined
+                        ? storyboard.dialogue_or_vo || '(Tanpa dialog)'
+                        : storyboard.audio?.dialogue || '-'}
                     </span>
                   </p>
                   <p>
-                    <strong className="text-emerald-800">Musik &amp; SFX:</strong>{' '}
+                    <strong className="text-emerald-800">SFX &amp; Ambience:</strong>{' '}
                     <span className="text-slate-800 font-medium">
-                      {storyboard.audio?.sfx_and_music || '-'}
+                      {storyboard.sfx_ambience || storyboard.audio?.sfx_and_music || '-'}
                     </span>
                   </p>
+                  {storyboard.music_cue && (
+                    <p>
+                      <strong className="text-emerald-800">Music Cue:</strong>{' '}
+                      <span className="text-slate-800 font-medium">{storyboard.music_cue}</span>
+                    </p>
+                  )}
                 </div>
               </div>
 

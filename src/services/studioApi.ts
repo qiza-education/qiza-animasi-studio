@@ -18,6 +18,7 @@ import {
   ProjectSceneRecord,
   SsoStatusResponse,
   Storyboard,
+  StoryDna,
   StudioJob,
   StudioJobStatus
 } from '../types';
@@ -123,10 +124,23 @@ export function normalizeStudioJob(raw: unknown): StudioJob {
   };
 }
 
+function normalizeStoryDna(raw: unknown): StoryDna | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const d = raw as Record<string, any>;
+  return {
+    audience_tone: d.audience_tone || 'all_ages_clean',
+    genre_mood: d.genre_mood || 'komedi_absurd',
+    story_arc: d.story_arc || 'in_medias_res',
+    audio_mode: d.audio_mode || 'dialog_karakter',
+    music_direction: d.music_direction || 'none_ambient'
+  };
+}
+
 function normalizeStoryboard(raw: unknown): Storyboard {
   const sb = (raw && typeof raw === 'object' ? raw : {}) as Record<string, any>;
   const rawAudio =
     sb.audio && typeof sb.audio === 'object' ? (sb.audio as Record<string, any>) : undefined;
+  const compiledPrompt = toSafeString(sb.video_prompt ?? sb.compiled_veo_prompt);
 
   return {
     safety_passed: sb.safety_passed !== false,
@@ -134,6 +148,16 @@ function normalizeStoryboard(raw: unknown): Storyboard {
     production_mode: sb.production_mode === 'episode' ? 'episode' : 'single',
     faceless_character: Boolean(sb.faceless_character),
     no_music: Boolean(sb.no_music),
+    story_dna: normalizeStoryDna(sb.story_dna),
+    scene_number: typeof sb.scene_number === 'number' ? sb.scene_number : undefined,
+    pacing: sb.pacing ? toSafeString(sb.pacing) : undefined,
+    camera_shot: sb.camera_shot ? toSafeString(sb.camera_shot) : undefined,
+    action_beat: sb.action_beat ? toSafeString(sb.action_beat) : undefined,
+    emotion_shift: sb.emotion_shift ? toSafeString(sb.emotion_shift) : undefined,
+    dialogue_or_vo: sb.dialogue_or_vo !== undefined ? toSafeString(sb.dialogue_or_vo) : undefined,
+    sfx_ambience: sb.sfx_ambience ? toSafeString(sb.sfx_ambience) : undefined,
+    music_cue: sb.music_cue ? toSafeString(sb.music_cue) : undefined,
+    video_prompt: compiledPrompt || undefined,
     title: sb.title ? toSafeString(sb.title) : undefined,
     visual_style: sb.visual_style ? toSafeString(sb.visual_style) : undefined,
     camera: sb.camera ? toSafeString(sb.camera) : undefined,
@@ -148,9 +172,7 @@ function normalizeStoryboard(raw: unknown): Storyboard {
             : undefined
         }
       : undefined,
-    compiled_veo_prompt: sb.compiled_veo_prompt
-      ? toSafeString(sb.compiled_veo_prompt)
-      : undefined,
+    compiled_veo_prompt: compiledPrompt || undefined,
     character_bible: sb.character_bible ?? null
   };
 }
@@ -271,7 +293,8 @@ export async function enhanceStudioPrompt(
       duration: 8,
       mode: payload.mode || 'single',
       facelessCharacter: Boolean(payload.facelessCharacter),
-      noMusic: Boolean(payload.noMusic)
+      noMusic: Boolean(payload.noMusic),
+      ...(payload.story_dna ? { story_dna: payload.story_dna } : {})
     })
   });
   const raw = await handleJsonResponse<Record<string, any>>(
@@ -285,6 +308,7 @@ export async function enhanceStudioPrompt(
     : fallbackModel;
   return {
     storyboard: normalizeStoryboard(raw.storyboard ?? raw),
+    story_dna: normalizeStoryDna(raw.story_dna ?? raw.storyboard?.story_dna),
     recommendedModel: normalizedModel,
     meta: raw.meta && typeof raw.meta === 'object' ? raw.meta : undefined
   };
@@ -301,7 +325,8 @@ export async function enhanceEpisodeStoryboard(
       ...payload,
       duration: 8,
       facelessCharacter: Boolean(payload.facelessCharacter),
-      noMusic: Boolean(payload.noMusic)
+      noMusic: Boolean(payload.noMusic),
+      ...(payload.story_dna ? { story_dna: payload.story_dna } : {})
     })
   });
   const raw = await handleJsonResponse<Record<string, any>>(
@@ -311,19 +336,39 @@ export async function enhanceEpisodeStoryboard(
 
   const fallbackModel = `veo-3.1-lite-8s-${payload.aspectRatio}`;
   const rawScenes = Array.isArray(raw.scenes) ? raw.scenes : [];
-  const normalizedScenes: EpisodeStoryboardScene[] = rawScenes.map((item: any, idx: number) => ({
-    sceneNumber:
-      typeof item?.sceneNumber === 'number' && item.sceneNumber > 0
+  const normalizedScenes: EpisodeStoryboardScene[] = rawScenes.map((item: any, idx: number) => {
+    const sn =
+      typeof item?.scene_number === 'number' && item.scene_number > 0
+        ? item.scene_number
+        : typeof item?.sceneNumber === 'number' && item.sceneNumber > 0
         ? item.sceneNumber
-        : idx + 1,
-    actLabel: toSafeString(item?.actLabel, `Adegan ${idx + 1}`),
-    shotType: item?.shotType ? toSafeString(item.shotType) : undefined,
-    storyboard: normalizeStoryboard(item?.storyboard ?? item),
-    recommendedModel:
-      toSafeString(item?.recommendedModel).trim() ||
-      toSafeString(raw.recommendedModel).trim() ||
-      fallbackModel
-  }));
+        : idx + 1;
+    const sb = normalizeStoryboard(item?.storyboard ?? item);
+    return {
+      sceneNumber: sn,
+      scene_number: sn,
+      actLabel: toSafeString(item?.actLabel, `Adegan ${idx + 1}`),
+      shotType: item?.shotType ? toSafeString(item.shotType) : undefined,
+      pacing: item?.pacing ? toSafeString(item.pacing) : sb.pacing,
+      camera_shot: item?.camera_shot ? toSafeString(item.camera_shot) : sb.camera_shot,
+      action_beat: item?.action_beat ? toSafeString(item.action_beat) : sb.action_beat,
+      emotion_shift: item?.emotion_shift ? toSafeString(item.emotion_shift) : sb.emotion_shift,
+      dialogue_or_vo:
+        item?.dialogue_or_vo !== undefined
+          ? toSafeString(item.dialogue_or_vo)
+          : sb.dialogue_or_vo,
+      sfx_ambience: item?.sfx_ambience ? toSafeString(item.sfx_ambience) : sb.sfx_ambience,
+      music_cue: item?.music_cue ? toSafeString(item.music_cue) : sb.music_cue,
+      video_prompt: item?.video_prompt
+        ? toSafeString(item.video_prompt)
+        : sb.video_prompt || sb.compiled_veo_prompt,
+      storyboard: sb,
+      recommendedModel:
+        toSafeString(item?.recommendedModel).trim() ||
+        toSafeString(raw.recommendedModel).trim() ||
+        fallbackModel
+    };
+  });
 
   const parsedSeed = Number(raw.episodeSeed);
   const episodeSeed =
@@ -332,9 +377,10 @@ export async function enhanceEpisodeStoryboard(
       : Math.floor(100000 + Math.random() * 900000);
 
   return {
-    title: toSafeString(raw.title, 'Episode Petualangan Animasi'),
+    title: toSafeString(raw.title, 'Cerita Animasi'),
     safety_passed: raw.safety_passed !== false,
     safety_reason: raw.safety_reason ? toSafeString(raw.safety_reason) : undefined,
+    story_dna: normalizeStoryDna(raw.story_dna),
     episodeSeed,
     characterVisualDna: raw.characterVisualDna
       ? toSafeString(raw.characterVisualDna)

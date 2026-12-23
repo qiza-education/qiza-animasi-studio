@@ -674,6 +674,165 @@ function trimDialogueForDuration(rawDialogue: string, duration: 4 | 6 | 8): stri
   return `${words.slice(0, maxWords).join(' ').replace(/[,:;]+$/, '')}.`;
 }
 
+type AudienceTone = 'all_ages_clean' | 'kids_workshop' | 'teen_general';
+type ConcreteGenreMood =
+  | 'komedi_absurd'
+  | 'slice_of_life_cozy'
+  | 'misteri_ringan'
+  | 'action_cepat'
+  | 'dokumenter_parodi'
+  | 'plot_twist'
+  | 'drama_singkat';
+type ConcreteStoryArc =
+  | 'in_medias_res'
+  | 'fail_to_twist'
+  | 'pov_monolog'
+  | 'silent_visual'
+  | 'twist_ending';
+type ConcreteAudioMode =
+  | 'dialog_karakter'
+  | 'narator_datar'
+  | 'narator_dramatis'
+  | 'silent_foley';
+type ConcreteMusicDirection =
+  | 'none_ambient'
+  | 'minimal_tension'
+  | 'dry_comedy_hits'
+  | 'cozy_acoustic'
+  | 'dynamic_switch';
+
+interface ResolvedStoryDna {
+  audience_tone: AudienceTone;
+  genre_mood: ConcreteGenreMood;
+  story_arc: ConcreteStoryArc;
+  audio_mode: ConcreteAudioMode;
+  music_direction: ConcreteMusicDirection;
+}
+
+const SERVER_GENRES: ConcreteGenreMood[] = [
+  'komedi_absurd',
+  'slice_of_life_cozy',
+  'misteri_ringan',
+  'action_cepat',
+  'dokumenter_parodi',
+  'plot_twist',
+  'drama_singkat'
+];
+const SERVER_ARCS: ConcreteStoryArc[] = [
+  'in_medias_res',
+  'fail_to_twist',
+  'pov_monolog',
+  'silent_visual',
+  'twist_ending'
+];
+const SERVER_AUDIO_MODES: ConcreteAudioMode[] = [
+  'dialog_karakter',
+  'narator_datar',
+  'narator_dramatis',
+  'silent_foley'
+];
+const SERVER_MUSIC_DIRECTIONS: ConcreteMusicDirection[] = [
+  'none_ambient',
+  'minimal_tension',
+  'dry_comedy_hits',
+  'cozy_acoustic',
+  'dynamic_switch'
+];
+
+function pickRandomFrom<T>(arr: readonly T[]): T {
+  return arr[Math.floor(Math.random() * arr.length)];
+}
+
+function resolveServerStoryDna(raw: unknown, noMusic: boolean): ResolvedStoryDna {
+  const obj = raw && typeof raw === 'object' ? (raw as Record<string, any>) : {};
+  const audience_tone: AudienceTone =
+    obj.audience_tone === 'kids_workshop' || obj.audience_tone === 'teen_general'
+      ? obj.audience_tone
+      : 'all_ages_clean';
+
+  const genre_mood: ConcreteGenreMood = SERVER_GENRES.includes(obj.genre_mood)
+    ? obj.genre_mood
+    : pickRandomFrom(SERVER_GENRES);
+
+  const story_arc: ConcreteStoryArc = SERVER_ARCS.includes(obj.story_arc)
+    ? obj.story_arc
+    : pickRandomFrom(SERVER_ARCS);
+
+  let audio_mode: ConcreteAudioMode = SERVER_AUDIO_MODES.includes(obj.audio_mode)
+    ? obj.audio_mode
+    : pickRandomFrom(SERVER_AUDIO_MODES);
+
+  if (story_arc === 'silent_visual' && (!obj.audio_mode || obj.audio_mode === 'auto_vary')) {
+    audio_mode = 'silent_foley';
+  }
+
+  const music_direction: ConcreteMusicDirection = noMusic
+    ? 'none_ambient'
+    : SERVER_MUSIC_DIRECTIONS.includes(obj.music_direction)
+    ? obj.music_direction
+    : pickRandomFrom(SERVER_MUSIC_DIRECTIONS);
+
+  return {
+    audience_tone,
+    genre_mood,
+    story_arc,
+    audio_mode,
+    music_direction
+  };
+}
+
+const GENRE_STYLE_NOTES: Record<ConcreteGenreMood, { pacing: string; lighting: string; sfx: string }> = {
+  komedi_absurd: {
+    pacing: 'deadpan_pause',
+    lighting: 'crisp everyday daylight with sharp comedic framing',
+    sfx: 'dry room tone, abrupt object clatter, subtle cloth rustle'
+  },
+  slice_of_life_cozy: {
+    pacing: 'quiet_observation',
+    lighting: 'soft natural window light and gentle afternoon shadows',
+    sfx: 'distant breeze, soft footsteps, ceramic cup tap, quiet room hum'
+  },
+  misteri_ringan: {
+    pacing: 'slow_build',
+    lighting: 'moody overcast contrast with focused practical light',
+    sfx: 'subtle floorboard creak, paper rustle, soft wind draft'
+  },
+  action_cepat: {
+    pacing: 'snappy_cut',
+    lighting: 'high-clarity dynamic daylight with crisp motion',
+    sfx: 'swift footsteps, air whoosh, sharp prop impact'
+  },
+  dokumenter_parodi: {
+    pacing: 'deadpan_pause',
+    lighting: 'observational handheld documentary natural light',
+    sfx: 'ambient room hum, subtle microphone rustle, real-world foley'
+  },
+  plot_twist: {
+    pacing: 'beat_drop',
+    lighting: 'grounded neutral lighting shifting to focused reveal',
+    sfx: 'quiet ambient hum, sudden prop thud, crisp silence'
+  },
+  drama_singkat: {
+    pacing: 'measured_hold',
+    lighting: 'natural golden-hour contrast with grounded depth',
+    sfx: 'gentle ambient air, soft footsteps, subtle cloth movement'
+  }
+};
+
+function resolveMusicCue(musicDirection: ConcreteMusicDirection, noMusic: boolean): string {
+  if (noMusic || musicDirection === 'none_ambient') return 'none';
+  switch (musicDirection) {
+    case 'minimal_tension':
+      return 'low sparse ambient pulse for subtle tension';
+    case 'dry_comedy_hits':
+      return 'sparse dry pizzicato accent only on comedic beat';
+    case 'cozy_acoustic':
+      return 'soft minimal acoustic guitar warmth';
+    case 'dynamic_switch':
+      return 'minimal underscore that drops to silence before the reveal';
+  }
+}
+
 function buildCharacterVisualDna(
   bible: unknown,
   fallbackIdea: string,
@@ -696,8 +855,8 @@ function buildCharacterVisualDna(
 
   if (!base) {
     base = facelessCharacter
-      ? `a cheerful 7-year-old Indonesian child hero inspired by "${cleanProseFragment(fallbackIdea)}", with short messy dark hair, wearing a bright yellow hoodie with a small star patch, navy blue shorts, and red sneakers`
-      : `a cheerful 7-year-old Indonesian child hero inspired by "${cleanProseFragment(fallbackIdea)}", with short messy dark hair, large expressive dark brown eyes, wearing a bright yellow hoodie with a small star patch, navy blue shorts, and red sneakers`;
+      ? `a grounded character inspired by "${cleanProseFragment(fallbackIdea)}", wearing everyday layered clothing with distinct silhouette and consistent colors`
+      : `a grounded character inspired by "${cleanProseFragment(fallbackIdea)}", with expressive eyes, natural hair, and everyday layered clothing in consistent colors`;
   }
 
   if (facelessCharacter) {
@@ -710,12 +869,12 @@ function buildCharacterVisualDna(
 function buildWorldVisualDna(
   rawWorldSetting: unknown,
   fallbackIdea: string,
-  mood: string
+  genreMood: ConcreteGenreMood
 ): string {
   const cleaned = cleanProseFragment(rawWorldSetting);
   if (cleaned.length >= 20) return cleaned;
-  const moodText = cleanProseFragment(mood).toLowerCase() || 'cheerful';
-  return `a cohesive sunlit world inspired by "${cleanProseFragment(fallbackIdea)}" with a vibrant pastel sky palette, consistent background landmarks, and warm ${moodText} daylight`;
+  const lighting = GENRE_STYLE_NOTES[genreMood]?.lighting || 'grounded natural daylight';
+  return `a grounded, believable setting inspired by "${cleanProseFragment(fallbackIdea)}" with consistent architecture, props, and ${lighting}`;
 }
 
 interface BuildCinematicVeoPromptParams {
@@ -725,6 +884,7 @@ interface BuildCinematicVeoPromptParams {
   style: string;
   voice: string;
   mood: string;
+  storyDna: ResolvedStoryDna;
   facelessCharacter?: boolean;
   noMusic?: boolean;
   characterVisualLock: string;
@@ -734,6 +894,7 @@ interface BuildCinematicVeoPromptParams {
   continuityBridge?: string;
   dialogue?: string;
   sfxAndMusic?: string;
+  musicCue?: string;
 }
 
 function buildCinematicVeoPrompt(params: BuildCinematicVeoPromptParams): string {
@@ -744,11 +905,13 @@ function buildCinematicVeoPrompt(params: BuildCinematicVeoPromptParams): string 
   const styleWithoutFace = params.facelessCharacter
     ? stripFacialFeatureTerms(rawStyleProfile)
     : rawStyleProfile;
-  const styleProfile = params.noMusic
+  const effectiveNoMusic =
+    Boolean(params.noMusic) || params.storyDna.music_direction === 'none_ambient';
+  const styleProfile = effectiveNoMusic
     ? stripMusicTerms(styleWithoutFace)
     : styleWithoutFace;
   const voiceProfile = resolveVoiceAcousticProfile(params.voice);
-  const voiceSignature = params.noMusic
+  const voiceSignature = effectiveNoMusic
     ? stripMusicTerms(voiceProfile.signature)
     : voiceProfile.signature;
   const camera = cleanProseFragment(params.cameraFraming) || 'Smooth eye-level shot';
@@ -767,39 +930,61 @@ function buildCinematicVeoPrompt(params: BuildCinematicVeoPromptParams): string 
   const actionNoFace = params.facelessCharacter
     ? stripFacialFeatureTerms(dedupedRawAction)
     : dedupedRawAction;
-  const action = params.noMusic ? stripMusicTerms(actionNoFace) : actionNoFace;
-  const cleanedDialogue = trimDialogueForDuration(params.dialogue || '', params.duration);
+  const action = effectiveNoMusic ? stripMusicTerms(actionNoFace) : actionNoFace;
+
+  const isSilentMode =
+    params.storyDna.audio_mode === 'silent_foley' ||
+    params.storyDna.story_arc === 'silent_visual' ||
+    voiceProfile.speechMode === 'instrumental';
+  const cleanedDialogue = isSilentMode
+    ? ''
+    : trimDialogueForDuration(params.dialogue || '', params.duration);
+
+  const genreNotes = GENRE_STYLE_NOTES[params.storyDna.genre_mood];
   const rawSfx = cleanProseFragment(params.sfxAndMusic);
-  const sanitizedSfx = params.noMusic ? stripMusicTerms(rawSfx) : rawSfx;
-  const cleanedSfx = params.noMusic
-    ? sanitizedSfx && sanitizedSfx.length >= 6
-      ? sanitizedSfx
-      : 'subtle natural foley (footsteps, wind, birds, cloth rustle)'
-    : sanitizedSfx ||
-      `light ${cleanProseFragment(params.mood).toLowerCase() || 'cheerful'} music and soft ambient SFX`;
+  const sanitizedSfx = effectiveNoMusic ? stripMusicTerms(rawSfx) : rawSfx;
+  const cleanedSfx =
+    sanitizedSfx && sanitizedSfx.length >= 6 ? sanitizedSfx : genreNotes.sfx;
+  const musicCue =
+    params.musicCue && params.musicCue !== 'none' && !effectiveNoMusic
+      ? ` Music cue: ${params.musicCue}.`
+      : '';
 
   const opener = `A ${aspectText} ${camera.charAt(0).toLowerCase() + camera.slice(1)} captures ${charDna} in ${worldDna}.`;
   const styleSentence = `Style: ${styleProfile}.`;
 
-  let audioSentence = params.noMusic
+  let audioSentence = effectiveNoMusic
     ? `Natural SFX: ${cleanedSfx}. ${NO_MUSIC_DIRECTIVE}`
-    : `Music/SFX: ${cleanedSfx}.`;
-  if (params.facelessCharacter && voiceProfile.speechMode !== 'instrumental' && cleanedDialogue) {
-    audioSentence = `Close-mic voiceover (zero mouth movement) in ${voiceSignature}: "${cleanedDialogue}". ${
-      params.noMusic ? `Natural SFX: ${cleanedSfx}. ${NO_MUSIC_DIRECTIVE}` : `SFX: ${cleanedSfx}.`
-    }`;
-  } else if (voiceProfile.speechMode === 'on_screen_lip_sync' && cleanedDialogue) {
-    audioSentence = `On-screen voice with lip-sync in ${voiceSignature}: "${cleanedDialogue}". ${
-      params.noMusic ? `Natural SFX: ${cleanedSfx}. ${NO_MUSIC_DIRECTIVE}` : `SFX: ${cleanedSfx}.`
-    }`;
-  } else if (voiceProfile.speechMode === 'off_screen_narration' && cleanedDialogue) {
-    audioSentence = `Off-screen narration in ${voiceSignature}: "${cleanedDialogue}". ${
-      params.noMusic ? `Natural SFX: ${cleanedSfx}. ${NO_MUSIC_DIRECTIVE}` : `SFX: ${cleanedSfx}.`
-    }`;
-  } else if (voiceProfile.speechMode !== 'instrumental') {
-    audioSentence = params.noMusic
-      ? `Natural SFX: ${cleanedSfx}. ${NO_MUSIC_DIRECTIVE}`
-      : `SFX: ${cleanedSfx}.`;
+    : `SFX: ${cleanedSfx}.${musicCue}`;
+
+  if (!isSilentMode && cleanedDialogue) {
+    if (params.facelessCharacter) {
+      audioSentence = `Close-mic voiceover (zero mouth movement) in ${voiceSignature}: "${cleanedDialogue}". Natural SFX: ${cleanedSfx}.${
+        effectiveNoMusic ? ` ${NO_MUSIC_DIRECTIVE}` : musicCue
+      }`;
+    } else if (
+      params.storyDna.audio_mode === 'narator_datar' ||
+      params.storyDna.audio_mode === 'narator_dramatis' ||
+      voiceProfile.speechMode === 'off_screen_narration'
+    ) {
+      const narrationTone =
+        params.storyDna.audio_mode === 'narator_datar'
+          ? 'dry deadpan Indonesian narrator voice'
+          : params.storyDna.audio_mode === 'narator_dramatis'
+          ? 'dramatic cinematic Indonesian narrator voice'
+          : voiceSignature;
+      audioSentence = `Off-screen narration in ${narrationTone}: "${cleanedDialogue}". Natural SFX: ${cleanedSfx}.${
+        effectiveNoMusic ? ` ${NO_MUSIC_DIRECTIVE}` : musicCue
+      }`;
+    } else {
+      audioSentence = `On-screen voice with lip-sync in ${voiceSignature}: "${cleanedDialogue}". Natural SFX: ${cleanedSfx}.${
+        effectiveNoMusic ? ` ${NO_MUSIC_DIRECTIVE}` : musicCue
+      }`;
+    }
+  } else if (isSilentMode) {
+    audioSentence = effectiveNoMusic
+      ? `Zero spoken dialogue; pure diegetic foley: ${cleanedSfx}. ${NO_MUSIC_DIRECTIVE}`
+      : `Zero spoken dialogue; pure diegetic foley: ${cleanedSfx}.${musicCue}`;
   }
 
   const qualityAnchor = params.facelessCharacter
@@ -818,7 +1003,6 @@ function buildCinematicVeoPrompt(params: BuildCinematicVeoPromptParams): string 
     return fullPrompt;
   }
 
-  // Trim secondary action/style prose first while keeping character DNA & audio intact
   const coreFixedLength = opener.length + audioSentence.length + qualityAnchor.length + 12;
   const remainingForMiddle = Math.max(80, MAX_PROMPT_CHARS - coreFixedLength);
   const trimmedMotion = enforceMaxPromptLength(normalizedMotion, Math.floor(remainingForMiddle * 0.55));
@@ -840,21 +1024,24 @@ app.post('/api/studio/prompts/enhance', requireQizaSession, async (req: Request,
   const mode: 'single' | 'episode' = body.mode === 'episode' ? 'episode' : 'single';
   const facelessCharacter = Boolean(body.facelessCharacter);
   const noMusic = Boolean(body.noMusic);
+  const storyDna = resolveServerStoryDna(body.story_dna, noMusic);
+  const effectiveNoMusic = noMusic || storyDna.music_direction === 'none_ambient';
   const duration = 8 as const;
   const aspectRatio: 'landscape' | 'portrait' =
     body.aspectRatio === 'portrait' ? 'portrait' : 'landscape';
   const style = String(body.style || '3D Pixar Cartoon');
-  const voice = String(body.voice || 'Anak Indonesia Ceria');
-  const mood = String(body.mood || 'Ceria & Lucu');
+  const voice = String(body.voice || 'Narator Dongeng Ramah');
+  const mood = String(body.mood || storyDna.genre_mood);
   const fallbackModel = `veo-3.1-lite-8s-${aspectRatio}`;
 
   const rawIdea = String(body.idea || '').trim();
-  const noMusicRule = noMusic
+  const noMusicRule = effectiveNoMusic
     ? ' Strictly no background music, BGM, melody, or instrument cues; output only spoken dialogue/narration and concrete natural foley/ambience.'
     : '';
+  const dnaGuide = `Tone: ${storyDna.audience_tone} (grounded, witty, never childish/corny). Genre: ${storyDna.genre_mood}. Story arc: ${storyDna.story_arc}. Audio mode: ${storyDna.audio_mode}.`;
   const singleShotGuide =
     mode === 'single' && rawIdea
-      ? `${rawIdea} — Focus on one self-contained 8-second shot with smooth opening motion, clear core action, and a warm closing expression with natural dialogue.${noMusicRule}`
+      ? `${rawIdea} — ${dnaGuide} Focus on one self-contained 8-second shot with specific physical action anchored in the idea without greetings.${noMusicRule}`
       : rawIdea;
 
   try {
@@ -902,23 +1089,29 @@ app.post('/api/studio/prompts/enhance', requireQizaSession, async (req: Request,
       rawIdea,
       facelessCharacter
     );
-    const worldLock = buildWorldVisualDna(sb.world_setting, rawIdea, mood);
+    const worldLock = buildWorldVisualDna(sb.world_setting, rawIdea, storyDna.genre_mood);
     const cameraFraming =
-      cleanProseFragment(sb.camera) ||
-      'Expressive eye-level medium shot with smooth gentle tracking';
+      cleanProseFragment(sb.camera_shot || sb.camera) ||
+      'wide establishing shot, static camera';
     const rawActionDesc =
-      cleanProseFragment(sb.action) ||
-      `The character performs one clear, joyful action based on "${cleanProseFragment(rawIdea)}" from start to finish.`;
-    const actionDesc = noMusic ? stripMusicTerms(rawActionDesc) : rawActionDesc;
+      cleanProseFragment(sb.action_beat || sb.action) ||
+      `The subject performs a concrete physical action anchored in "${cleanProseFragment(rawIdea)}" without greetings.`;
+    const actionDesc = effectiveNoMusic ? stripMusicTerms(rawActionDesc) : rawActionDesc;
     const sbAudio = sb.audio && typeof sb.audio === 'object' ? (sb.audio as Record<string, any>) : {};
-    const dialogueText = trimDialogueForDuration(
-      cleanProseFragment(sbAudio.dialogue),
-      duration
-    );
-    const rawSfxText = cleanProseFragment(sbAudio.sfx_and_music);
-    const sfxText = noMusic
-      ? stripMusicTerms(rawSfxText) || 'Efek suara alam lembut (angin, langkah kaki, burung)'
-      : rawSfxText;
+    const isSilent =
+      storyDna.audio_mode === 'silent_foley' || storyDna.story_arc === 'silent_visual';
+    const dialogueText = isSilent
+      ? ''
+      : trimDialogueForDuration(
+          cleanProseFragment(sb.dialogue_or_vo ?? sbAudio.dialogue),
+          duration
+        );
+    const genreNotes = GENRE_STYLE_NOTES[storyDna.genre_mood];
+    const rawSfxText = cleanProseFragment(sb.sfx_ambience || sbAudio.sfx_and_music);
+    const sfxText = effectiveNoMusic
+      ? stripMusicTerms(rawSfxText) || genreNotes.sfx
+      : rawSfxText || genreNotes.sfx;
+    const musicCue = resolveMusicCue(storyDna.music_direction, effectiveNoMusic);
 
     const compiledVeoPrompt = buildCinematicVeoPrompt({
       mode,
@@ -927,14 +1120,16 @@ app.post('/api/studio/prompts/enhance', requireQizaSession, async (req: Request,
       style,
       voice,
       mood,
+      storyDna,
       facelessCharacter,
-      noMusic,
+      noMusic: effectiveNoMusic,
       characterVisualLock: charLock,
       worldVisualLock: worldLock,
       cameraFraming,
       actionDescription: actionDesc,
       dialogue: dialogueText,
-      sfxAndMusic: sfxText
+      sfxAndMusic: sfxText,
+      musicCue
     });
 
     const baseVisualStyle = facelessCharacter
@@ -943,19 +1138,30 @@ app.post('/api/studio/prompts/enhance', requireQizaSession, async (req: Request,
 
     return res.json({
       ...parsed,
+      story_dna: storyDna,
       storyboard: {
         ...sb,
         production_mode: mode,
         faceless_character: facelessCharacter,
-        no_music: noMusic,
-        visual_style: noMusic ? stripMusicTerms(baseVisualStyle) : baseVisualStyle,
+        no_music: effectiveNoMusic,
+        story_dna: storyDna,
+        scene_number: 1,
+        pacing: cleanProseFragment(sb.pacing) || genreNotes.pacing,
+        camera_shot: cameraFraming,
+        action_beat: actionDesc,
+        emotion_shift: cleanProseFragment(sb.emotion_shift) || 'focused -> surprised',
+        dialogue_or_vo: dialogueText,
+        sfx_ambience: sfxText,
+        music_cue: musicCue,
+        video_prompt: compiledVeoPrompt,
+        visual_style: effectiveNoMusic ? stripMusicTerms(baseVisualStyle) : baseVisualStyle,
         camera: cameraFraming,
         action: actionDesc,
         world_setting: worldLock,
         audio: {
           voice_type: voice,
           dialogue: dialogueText || '-',
-          sfx_and_music: sfxText || `Musik ceria suasana ${mood}`
+          sfx_and_music: sfxText
         },
         compiled_veo_prompt: compiledVeoPrompt
       },
@@ -988,19 +1194,22 @@ app.post('/api/studio/episodes/storyboard', requireQizaSession, async (req: Requ
   const aspectRatio: 'landscape' | 'portrait' =
     req.body?.aspectRatio === 'portrait' ? 'portrait' : 'landscape';
   const style = String(req.body?.style || '3D Pixar Cartoon');
-  const voice = String(req.body?.voice || 'Anak Indonesia Ceria');
-  const mood = String(req.body?.mood || 'Ceria & Lucu');
+  const voice = String(req.body?.voice || 'Narator Dongeng Ramah');
   const facelessCharacter = Boolean(req.body?.facelessCharacter);
   const noMusic = Boolean(req.body?.noMusic);
+  const storyDna = resolveServerStoryDna(req.body?.story_dna, noMusic);
+  const effectiveNoMusic = noMusic || storyDna.music_direction === 'none_ambient';
+  const mood = String(req.body?.mood || storyDna.genre_mood);
   const recommendedModel = `veo-3.1-lite-8s-${aspectRatio}`;
 
   let baseSb: Record<string, any> = {};
   let runningBible: unknown = req.body?.previousCharacterBible ?? null;
 
   try {
-    const episodeEnhanceIdea = noMusic
-      ? `${rawIdea} — Strictly no background music, BGM, melody, or instrument cues; output only spoken dialogue/narration and concrete natural foley/ambience.`
-      : rawIdea;
+    const episodeDnaGuide = `Tone: ${storyDna.audience_tone} (grounded, witty, never childish/corny). Genre: ${storyDna.genre_mood}. Story arc: ${storyDna.story_arc}. Audio mode: ${storyDna.audio_mode}.`;
+    const episodeEnhanceIdea = effectiveNoMusic
+      ? `${rawIdea} — ${episodeDnaGuide} Strictly no background music, BGM, melody, or instrument cues; output only spoken dialogue/narration and concrete natural foley/ambience.`
+      : `${rawIdea} — ${episodeDnaGuide}`;
     const upstream = await fetch(`${KEEPS_API_URL}/api/v1/prompts/enhance`, {
       method: 'POST',
       headers: buildKeepsHeaders({ 'Content-Type': 'application/json' }),
@@ -1058,80 +1267,147 @@ app.post('/api/studio/episodes/storyboard', requireQizaSession, async (req: Requ
   const episodeTitle =
     typeof baseSb.title === 'string' && baseSb.title.trim()
       ? baseSb.title.trim()
-      : 'Episode Petualangan Animasi';
+      : 'Episode Animasi';
   const episodeSeed = Math.floor(100000 + Math.random() * 900000);
   const rawVisualStyle = resolveStyleRenderProfile(style);
   const visualStyleNoFace = facelessCharacter
     ? stripFacialFeatureTerms(rawVisualStyle)
     : rawVisualStyle;
-  const visualStyle = noMusic ? stripMusicTerms(visualStyleNoFace) : visualStyleNoFace;
+  const visualStyle = effectiveNoMusic ? stripMusicTerms(visualStyleNoFace) : visualStyleNoFace;
   const characterVisualDna = buildCharacterVisualDna(runningBible, rawIdea, facelessCharacter);
-  const worldVisualDna = buildWorldVisualDna(baseSb.world_setting, rawIdea, mood);
+  const worldVisualDna = buildWorldVisualDna(baseSb.world_setting, rawIdea, storyDna.genre_mood);
   const voiceProfile = resolveVoiceAcousticProfile(voice);
 
+  const genreNotes = GENRE_STYLE_NOTES[storyDna.genre_mood];
   const baseAudio =
     baseSb.audio && typeof baseSb.audio === 'object'
       ? (baseSb.audio as Record<string, any>)
       : {};
   const rawSfxMusic = cleanProseFragment(baseAudio.sfx_and_music);
-  const sfxMusic = noMusic
-    ? stripMusicTerms(rawSfxMusic) || 'subtle natural foley (footsteps, wind, birds, cloth rustle)'
-    : rawSfxMusic ||
-      `lighthearted ${cleanProseFragment(mood).toLowerCase() || 'playful'} orchestral score and crisp cartoon foley`;
+  const sfxMusic = effectiveNoMusic
+    ? stripMusicTerms(rawSfxMusic) || genreNotes.sfx
+    : rawSfxMusic || genreNotes.sfx;
+  const musicCue = resolveMusicCue(storyDna.music_direction, effectiveNoMusic);
+  const isSilentEpisode =
+    storyDna.audio_mode === 'silent_foley' || storyDna.story_arc === 'silent_visual';
 
   type EpisodeActSpec = {
     actLabel: string;
     shotType: string;
+    pacing: string;
     camera: string;
+    emotionShift: string;
     continuityBridge: string;
     action: string;
     dialogue: string;
   };
 
   const buildSerializedActs = (): EpisodeActSpec[] => {
-    const openingDialogue =
-      cleanProseFragment(baseAudio.dialogue) || 'Wah, petualangan seru kita dimulai hari ini!';
+    const cleanIdea = cleanProseFragment(rawIdea);
+    const baseLine = cleanProseFragment(baseAudio.dialogue);
 
-    const opening: EpisodeActSpec = {
-      actLabel: 'Pembuka & Hook',
-      shotType: 'Wide / Establishing Shot',
-      camera: 'Wide establishing shot with a slow smooth dolly-in',
-      continuityBridge: '',
-      action: `${characterVisualDna} steps cheerfully into the scene, notices the exciting discovery from "${cleanProseFragment(rawIdea)}", and gestures forward with bright curiosity and expressive anticipation.`,
-      dialogue: trimDialogueForDuration(openingDialogue, duration)
+    const arcAct1: Record<ConcreteStoryArc, EpisodeActSpec> = {
+      in_medias_res: {
+        actLabel: 'Konflik Langsung',
+        shotType: 'Medium Tracking Shot',
+        pacing: 'snappy_cut',
+        camera: 'medium tracking shot entering mid-action, zero slow intro',
+        emotionShift: 'focused -> startled',
+        continuityBridge: '',
+        action: `${characterVisualDna} is already mid-motion dealing with the central predicament of "${cleanIdea}", reacting immediately without any greeting.`,
+        dialogue: isSilentEpisode ? '' : trimDialogueForDuration(baseLine || 'Tunggu—kenapa malah begini?', duration)
+      },
+      fail_to_twist: {
+        actLabel: 'Usaha Awal',
+        shotType: 'Wide Establishing Shot',
+        pacing: genreNotes.pacing,
+        camera: 'wide establishing shot, static camera',
+        emotionShift: 'confident -> doubtful',
+        continuityBridge: '',
+        action: `${characterVisualDna} prepares a confident first attempt on "${cleanIdea}", unaware of a small flaw right in front of them.`,
+        dialogue: isSilentEpisode ? '' : trimDialogueForDuration(baseLine || 'Tenang, ini urusan gampang.', duration)
+      },
+      pov_monolog: {
+        actLabel: 'Sudut Pandang Langsung',
+        shotType: 'Close POV Shot',
+        pacing: 'deadpan_pause',
+        camera: 'eye-level close medium shot looking toward the action',
+        emotionShift: 'calm -> observant',
+        continuityBridge: '',
+        action: `${characterVisualDna} observes the situation in "${cleanIdea}" with dry focus, testing one small detail.`,
+        dialogue: isSilentEpisode ? '' : trimDialogueForDuration(baseLine || 'Oke, mari kita lihat apa yang sebenarnya terjadi di sini.', duration)
+      },
+      silent_visual: {
+        actLabel: 'Aksi Visual',
+        shotType: 'Wide Establishing Shot',
+        pacing: 'quiet_observation',
+        camera: 'wide static observational shot',
+        emotionShift: 'neutral -> curious',
+        continuityBridge: '',
+        action: `${characterVisualDna} interacts wordlessly with the key object in "${cleanIdea}", conveying intent purely through posture and timing.`,
+        dialogue: ''
+      },
+      twist_ending: {
+        actLabel: 'Situasi Normal',
+        shotType: 'Wide Establishing Shot',
+        pacing: 'slow_build',
+        camera: 'wide establishing shot with grounded framing',
+        emotionShift: 'relaxed -> focused',
+        continuityBridge: '',
+        action: `${characterVisualDna} carries out an ordinary routine tied to "${cleanIdea}" under deceptively normal conditions.`,
+        dialogue: isSilentEpisode ? '' : trimDialogueForDuration(baseLine || 'Semua tampak berjalan biasa saja.', duration)
+      }
     };
 
+    const opening = arcAct1[storyDna.story_arc];
+
     const middleAdventure: EpisodeActSpec = {
-      actLabel: 'Petualangan & Konflik',
-      shotType: 'Dynamic Medium / Tracking Shot',
-      camera: 'Dynamic eye-level medium tracking shot',
+      actLabel: storyDna.story_arc === 'fail_to_twist' ? 'Gagal Tak Terduga' : 'Eskalasi',
+      shotType: 'Dynamic Medium Shot',
+      pacing: storyDna.story_arc === 'fail_to_twist' ? 'deadpan_pause' : genreNotes.pacing,
+      camera: 'dynamic eye-level medium tracking shot',
+      emotionShift: 'confident -> confused',
       continuityBridge:
-        'Continuing seamlessly from the previous moment under the exact same lighting and environment,',
-      action: `${characterVisualDna} darts forward through the same setting, reacts with determined surprise to a playful obstacle from "${cleanProseFragment(rawIdea)}", and leaps into energetic motion.`,
-      dialogue: trimDialogueForDuration('Ayo kita lewati tantangan ini bersama!', duration)
+        'Continuing seamlessly from the previous shot under the exact same lighting and environment,',
+      action:
+        storyDna.story_arc === 'fail_to_twist'
+          ? `${characterVisualDna} watches the initial plan backfire in "${cleanIdea}", freezing for a beat before spotting an unlikely detail.`
+          : `${characterVisualDna} encounters an unexpected complication in "${cleanIdea}" and adjusts movement in the same space.`,
+      dialogue: isSilentEpisode ? '' : trimDialogueForDuration('Sebentar, bukan ini yang direncanakan.', duration)
     };
 
     const middleClimax: EpisodeActSpec = {
-      actLabel: 'Klimaks Aksi',
-      shotType: 'Dynamic Medium / Tracking Shot',
-      camera: 'Dynamic eye-level medium tracking shot',
+      actLabel: 'Titik Balik',
+      shotType: 'Medium Close Shot',
+      pacing: 'beat_drop',
+      camera: 'medium close tracking shot tightening on the prop and hands',
+      emotionShift: 'confused -> determined',
       continuityBridge:
         'Following directly from the action of the previous shot without resetting the scene,',
-      action: `${characterVisualDna} spots a clever clue, beams with confidence, and performs the decisive playful move that turns the tide in "${cleanProseFragment(rawIdea)}".`,
-      dialogue: trimDialogueForDuration('Aha! Aku tahu cara menyelesaikannya!', duration)
+      action: `${characterVisualDna} improvises a sharp, unexpected move using what is already at hand in "${cleanIdea}".`,
+      dialogue: isSilentEpisode ? '' : trimDialogueForDuration('Aha, ternyata kuncinya ada di sini.', duration)
     };
 
     const finale: EpisodeActSpec = {
-      actLabel: 'Klimaks & Penutup',
+      actLabel: storyDna.story_arc === 'twist_ending' ? 'Twist Akhir' : 'Resolusi',
       shotType: 'Hero / Closing Shot',
-      camera: 'Warm medium close-up hero shot with gentle pull-back',
+      pacing: storyDna.story_arc === 'twist_ending' ? 'beat_drop' : 'measured_hold',
+      camera: 'warm medium close-up shot with gentle pull-back',
+      emotionShift: 'tense -> relieved_amused',
       continuityBridge:
-        'Continuing smoothly from the resolved moment in the exact same setting,',
-      action: `${characterVisualDna} celebrates the joyful success with a warm triumphant smile, shares a proud happy pose, and waves cheerfully as the episode concludes.`,
-      dialogue: trimDialogueForDuration(
-        'Hore, berhasil! Sampai jumpa di petualangan berikutnya!',
-        duration
-      )
+        'Continuing smoothly from the previous moment in the exact same setting,',
+      action:
+        storyDna.story_arc === 'twist_ending'
+          ? `${characterVisualDna} triggers an unexpected final reveal in "${cleanIdea}" that reframes the entire situation in one clean beat.`
+          : `${characterVisualDna} lands the unexpected resolution to "${cleanIdea}" and settles into a grounded, satisfied reaction.`,
+      dialogue: isSilentEpisode
+        ? ''
+        : trimDialogueForDuration(
+            storyDna.story_arc === 'twist_ending'
+              ? 'Jadi dari tadi ternyata begitu?'
+              : 'Berhasil juga—meski bukan dengan cara yang kupikirkan.',
+            duration
+          )
     };
 
     if (sceneCount === 2) return [opening, finale];
@@ -1149,35 +1425,58 @@ app.post('/api/studio/episodes/storyboard', requireQizaSession, async (req: Requ
       style,
       voice,
       mood,
+      storyDna,
       facelessCharacter,
-      noMusic,
+      noMusic: effectiveNoMusic,
       characterVisualLock: characterVisualDna,
       worldVisualLock: worldVisualDna,
       cameraFraming: act.camera,
       continuityBridge: act.continuityBridge,
       actionDescription: act.action,
       dialogue: act.dialogue,
-      sfxAndMusic: sfxMusic
+      sfxAndMusic: sfxMusic,
+      musicCue
     });
+
+    const fullAction = act.continuityBridge ? `${act.continuityBridge} ${act.action}` : act.action;
 
     return {
       sceneNumber,
+      scene_number: sceneNumber,
       actLabel: act.actLabel,
       shotType: act.shotType,
+      pacing: act.pacing,
+      camera_shot: act.camera,
+      action_beat: fullAction,
+      emotion_shift: act.emotionShift,
+      dialogue_or_vo: act.dialogue,
+      sfx_ambience: sfxMusic,
+      music_cue: musicCue,
+      video_prompt: compiledVeoPrompt,
       recommendedModel,
       storyboard: {
         safety_passed: true,
         production_mode: 'episode',
         faceless_character: facelessCharacter,
-        no_music: noMusic,
+        no_music: effectiveNoMusic,
+        story_dna: storyDna,
+        scene_number: sceneNumber,
+        pacing: act.pacing,
+        camera_shot: act.camera,
+        action_beat: fullAction,
+        emotion_shift: act.emotionShift,
+        dialogue_or_vo: act.dialogue,
+        sfx_ambience: sfxMusic,
+        music_cue: musicCue,
+        video_prompt: compiledVeoPrompt,
         title: `${episodeTitle} — ${act.actLabel}`,
         visual_style: visualStyle,
         camera: `${act.shotType} — ${act.camera}`,
-        action: act.continuityBridge ? `${act.continuityBridge} ${act.action}` : act.action,
+        action: fullAction,
         world_setting: worldVisualDna,
         audio: {
           voice_type: voice,
-          dialogue: act.dialogue,
+          dialogue: act.dialogue || '-',
           sfx_and_music: sfxMusic
         },
         compiled_veo_prompt: compiledVeoPrompt,
@@ -1189,9 +1488,10 @@ app.post('/api/studio/episodes/storyboard', requireQizaSession, async (req: Requ
   return res.json({
     title: episodeTitle,
     safety_passed: true,
+    story_dna: storyDna,
     episodeSeed,
     facelessCharacter,
-    noMusic,
+    noMusic: effectiveNoMusic,
     characterVisualDna,
     worldVisualDna,
     voiceAcousticSignature: voiceProfile.signature,
