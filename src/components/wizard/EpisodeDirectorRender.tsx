@@ -34,6 +34,7 @@ import {
   getEpisodeEstimatedCredits,
   getRenderVideoCreditCost
 } from '../../config/credits';
+import { getStyleDisplayLabel } from '../../config/mediaAssets';
 import {
   createStudioJob,
   enhanceEpisodeStoryboard,
@@ -641,7 +642,7 @@ export const EpisodeDirectorRender: React.FC<EpisodeDirectorRenderProps> = ({
           </h2>
           <p className="text-xs sm:text-sm text-slate-600 max-w-md mx-auto">
             Membagi ceritamu menjadi babak yang berkesinambungan dengan gaya{' '}
-            <strong>{style}</strong> dan karakter yang konsisten.
+            <strong>{getStyleDisplayLabel(style)}</strong> dan karakter yang konsisten.
           </p>
         </div>
       )}

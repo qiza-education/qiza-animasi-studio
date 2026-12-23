@@ -135,23 +135,86 @@ export const STYLE_CARDS: StyleCardItem[] = [
     )
   },
   {
-    assetKey: 'toyBlocks',
-    value: 'Toy Brick World',
-    title: 'Dunia Balok',
-    subtitle: 'Karakter, pohon, dan kota tersusun dari balok mainan berkilau.',
+    assetKey: 'lego',
+    value: 'Lego',
+    title: 'Lego',
+    subtitle: 'Animasi stop-motion balok plastik & minifigure.',
     palette: ['#EF4444', '#3B82F6', '#FACC15', '#22C55E'],
     renderFallbackSvg: () => (
       <svg viewBox="0 0 280 175" className="w-full h-full" aria-hidden="true">
         <rect width="280" height="175" fill="#E0F2FE" />
         <rect x="0" y="136" width="280" height="39" fill="#22C55E" />
         <rect x="44" y="98" width="52" height="38" rx="3" fill="#EF4444" />
+        <rect x="52" y="91" width="12" height="7" rx="2" fill="#DC2626" />
+        <rect x="76" y="91" width="12" height="7" rx="2" fill="#DC2626" />
         <rect x="56" y="64" width="40" height="34" rx="3" fill="#3B82F6" />
         <rect x="134" y="48" width="32" height="30" rx="6" fill="#FACC15" />
+        <rect x="142" y="41" width="16" height="7" rx="2" fill="#EAB308" />
         <circle cx="144" cy="60" r="3" fill="#1E293B" />
         <circle cx="156" cy="60" r="3" fill="#1E293B" />
         <path d="M 143 68 Q 150 73 157 68" stroke="#1E293B" strokeWidth="2.5" fill="none" strokeLinecap="round" />
         <rect x="128" y="78" width="44" height="58" rx="4" fill="#2563EB" />
         <rect x="196" y="106" width="44" height="30" rx="3" fill="#FACC15" />
+        <rect x="204" y="99" width="10" height="7" rx="2" fill="#EAB308" />
+        <rect x="222" y="99" width="10" height="7" rx="2" fill="#EAB308" />
+      </svg>
+    )
+  },
+  {
+    assetKey: 'roblox',
+    value: 'Roblox',
+    title: 'Roblox',
+    subtitle: 'Dunia game 3D avatar kotak mulus & map warna-warni.',
+    palette: ['#0EA5E9', '#F43F5E', '#A855F7', '#FACC15'],
+    renderFallbackSvg: () => (
+      <svg viewBox="0 0 280 175" className="w-full h-full" aria-hidden="true">
+        <defs>
+          <linearGradient id="robloxSky" x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" stopColor="#38BDF8" />
+            <stop offset="100%" stopColor="#E0F2FE" />
+          </linearGradient>
+        </defs>
+        <rect width="280" height="175" fill="url(#robloxSky)" />
+        <rect x="24" y="124" width="66" height="22" rx="6" fill="#A855F7" />
+        <rect x="108" y="138" width="76" height="22" rx="6" fill="#10B981" />
+        <rect x="198" y="110" width="58" height="22" rx="6" fill="#F43F5E" />
+        <rect x="124" y="44" width="38" height="34" rx="8" fill="#FDE047" />
+        <circle cx="136" cy="59" r="3.2" fill="#0F172A" />
+        <circle cx="150" cy="59" r="3.2" fill="#0F172A" />
+        <path d="M 136 67 Q 143 72 150 67" stroke="#0F172A" strokeWidth="2.5" fill="none" strokeLinecap="round" />
+        <rect x="118" y="80" width="50" height="44" rx="8" fill="#2563EB" />
+        <rect x="102" y="82" width="14" height="36" rx="6" fill="#FDE047" />
+        <rect x="170" y="82" width="14" height="36" rx="6" fill="#FDE047" />
+        <rect x="120" y="124" width="21" height="22" rx="5" fill="#1E293B" />
+        <rect x="145" y="124" width="21" height="22" rx="5" fill="#1E293B" />
+      </svg>
+    )
+  },
+  {
+    assetKey: 'minecraft',
+    value: 'Minecraft',
+    title: 'Minecraft',
+    subtitle: 'Dunia voxel pixel-art serba kubus & tekstur kotak.',
+    palette: ['#4ADE80', '#78350F', '#60A5FA', '#A3E635'],
+    renderFallbackSvg: () => (
+      <svg viewBox="0 0 280 175" className="w-full h-full" aria-hidden="true">
+        <rect width="280" height="175" fill="#93C5FD" />
+        <rect x="28" y="24" width="44" height="14" fill="#FFFFFF" />
+        <rect x="196" y="34" width="52" height="14" fill="#FFFFFF" />
+        <rect x="0" y="126" width="280" height="14" fill="#4ADE80" />
+        <rect x="0" y="140" width="280" height="35" fill="#78350F" />
+        <rect x="210" y="84" width="18" height="42" fill="#92400E" />
+        <rect x="192" y="54" width="54" height="34" fill="#16A34A" />
+        <rect x="116" y="50" width="36" height="36" fill="#FDBA74" />
+        <rect x="116" y="50" width="36" height="10" fill="#451A03" />
+        <rect x="122" cy="65" y="65" width="7" height="5" fill="#FFFFFF" />
+        <rect x="126" y="65" width="4" height="5" fill="#1D4ED8" />
+        <rect x="139" y="65" width="7" height="5" fill="#FFFFFF" />
+        <rect x="139" y="65" width="4" height="5" fill="#1D4ED8" />
+        <rect x="128" y="74" width="12" height="4" fill="#7C2D12" />
+        <rect x="116" y="86" width="36" height="40" fill="#06B6D4" />
+        <rect x="102" y="86" width="14" height="34" fill="#FDBA74" />
+        <rect x="152" y="86" width="14" height="34" fill="#FDBA74" />
       </svg>
     )
   }
@@ -180,10 +243,13 @@ export const Step2StyleCards: React.FC<Step2StyleCardsProps> = ({
         </p>
       </div>
 
-      {/* Responsive 2 -> 3 -> 5 Columns */}
-      <div className="grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-5 gap-3 sm:gap-4">
+      {/* Responsive 2 -> 3 -> 4 Columns */}
+      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3 sm:gap-4">
         {STYLE_CARDS.map((card) => {
-          const isSelected = selectedStyle === card.value;
+          const isSelected =
+            selectedStyle === card.value ||
+            (card.value === 'Lego' &&
+              (selectedStyle === 'Toy Brick World' || selectedStyle === 'toyBlocks'));
           const asset = MEDIA_ASSETS.styles[card.assetKey];
           return (
             <button
@@ -269,7 +335,7 @@ export const Step2StyleCards: React.FC<Step2StyleCardsProps> = ({
               )}
             </div>
             <p className="text-xs sm:text-sm text-slate-600 leading-relaxed">
-              Wajah karakter dibuat polos tanpa mata, hidung, dan mulut sesuai kaidah ilustrasi Islami. Ekspresi disampaikan lewat gerak tubuh dan suara.
+              Mengubah tampilan menjadi siluet minimalis atau gaya 2D datar tanpa lekukan mata, hidung, dan mulut (menggunakan sudut kamera belakang/samping), bukan wajah 3D realistis.
             </p>
           </div>
         </div>

@@ -1146,7 +1146,17 @@ async function refundLedgerOnce(params: {
   }
 }
 
-const STYLE_RENDER_PROFILES: Record<string, string> = {
+type StyleProfileKey =
+  | 'cartoon3d'
+  | 'adventureAnime'
+  | 'claymation'
+  | 'watercolorStorybook'
+  | 'lego'
+  | 'roblox'
+  | 'minecraft'
+  | 'default';
+
+const STYLE_RENDER_PROFILES: Record<Exclude<StyleProfileKey, 'default'>, string> = {
   cartoon3d:
     'Pixar-inspired 3D feature animation, soft global illumination, subsurface skin scattering, tactile fabric textures, expressive facial animation, shallow depth of field',
   adventureAnime:
@@ -1155,31 +1165,104 @@ const STYLE_RENDER_PROFILES: Record<string, string> = {
     'Handcrafted Aardman-style stop-motion claymation, subtle fingerprint textures on matte polymer clay, miniature studio key lighting, charming physical depth',
   watercolorStorybook:
     'Hand-painted watercolor and fine ink storybook animation, textured cold-press cotton paper grain, gentle luminous pigment washes, warm nostalgic lighting',
-  toyBlocks:
-    'Stop-motion interlocking plastic brick and wooden toy miniature world, glossy ABS plastic specular highlights, tilt-shift macro lens look, bright playful studio lighting'
+  lego:
+    'Stop-motion interlocking plastic brick miniature world, round-stud glossy ABS bricks, C-hand blocky minifigures, tilt-shift macro lens, warm studio lighting',
+  roblox:
+    'Smooth glossy 3D blocky online-game avatar world, rounded-rectangular plastic limbs, clean decal styling, vibrant obstacle-course and city-map geometry, crisp game-engine shaders and daylight skybox',
+  minecraft:
+    'Cubic voxel 3D pixel-art sandbox game world, hard-edged square blocks with crisp 16x16 pixel textures, flat-sided square-headed characters with hinged blocky limbs, stepped voxel terrain and square clouds, bright sunlight with block-corner ambient occlusion'
 };
 
 const DEFAULT_STYLE_RENDER_PROFILE =
   'High-craft theatrical 3D and 2D hybrid family animation, warm cinematic global illumination, expressive character silhouette, rich surface textures, shallow depth of field';
 
-function resolveStyleRenderProfile(styleInput: string): string {
+function resolveStyleKey(styleInput: string): StyleProfileKey {
   const s = styleInput.toLowerCase().trim();
-  if (s === 'cartoon3d' || s.includes('pixar') || s.includes('kartun 3d') || s.includes('3d')) {
-    return STYLE_RENDER_PROFILES.cartoon3d;
+  if (s === 'roblox' || s.includes('roblox')) {
+    return 'roblox';
+  }
+  if (s === 'minecraft' || s.includes('minecraft') || s.includes('voxel')) {
+    return 'minecraft';
+  }
+  if (
+    s === 'lego' ||
+    s === 'toyblocks' ||
+    s === 'toy_brick' ||
+    s.includes('lego') ||
+    s.includes('toy brick') ||
+    s.includes('brick') ||
+    s.includes('balok')
+  ) {
+    return 'lego';
   }
   if (s === 'adventureanime' || s.includes('anime') || s.includes('ghibli')) {
-    return STYLE_RENDER_PROFILES.adventureAnime;
+    return 'adventureAnime';
   }
   if (s === 'claymation' || s.includes('clay') || s.includes('stop-motion')) {
-    return STYLE_RENDER_PROFILES.claymation;
+    return 'claymation';
   }
   if (s === 'watercolorstorybook' || s.includes('watercolor') || s.includes('cat air') || s.includes('dongeng')) {
-    return STYLE_RENDER_PROFILES.watercolorStorybook;
+    return 'watercolorStorybook';
   }
-  if (s === 'toyblocks' || s.includes('toy') || s.includes('brick') || s.includes('balok')) {
-    return STYLE_RENDER_PROFILES.toyBlocks;
+  if (s === 'cartoon3d' || s.includes('pixar') || s.includes('kartun 3d') || s.includes('3d')) {
+    return 'cartoon3d';
   }
-  return DEFAULT_STYLE_RENDER_PROFILE;
+  return 'default';
+}
+
+function resolveStyleRenderProfile(styleInput: string): string {
+  const key = resolveStyleKey(styleInput);
+  if (key === 'default') return DEFAULT_STYLE_RENDER_PROFILE;
+  return STYLE_RENDER_PROFILES[key];
+}
+
+function isBlockyGameOrToyStyle(key: StyleProfileKey): boolean {
+  return key === 'lego' || key === 'roblox' || key === 'minecraft';
+}
+
+function getStyleFaceDirective(styleKey: StyleProfileKey, facelessCharacter: boolean): string {
+  if (styleKey === 'lego') {
+    return facelessCharacter
+      ? 'smooth solid matte cylindrical minifigure head, rear or three-quarter side framing, zero indented face details'
+      : 'crisp printed minifigure expression with warm dot cartoon eyes and highlights, neat brows, and expressive mouth printed flat on cylindrical plastic head; no blank heads';
+  }
+  if (styleKey === 'roblox') {
+    return facelessCharacter
+      ? 'smooth solid matte blocky avatar head, rear or three-quarter side framing, zero sunken sockets or facial grooves'
+      : 'crisp clean 2D decal game-avatar face with bright expressive cartoon eyes, neat brows, and lively mouth printed smoothly on head surface; no blank heads';
+  }
+  if (styleKey === 'minecraft') {
+    return facelessCharacter
+      ? 'solid flat-colored voxel cube head matching pixel-art textures, rear or three-quarter side framing'
+      : 'crisp flat pixel-art eyes, brows, and expression mapped onto the square front face of the voxel head matching the pixel grid; never realistic 3D eyes';
+  }
+  return facelessCharacter ? FACELESS_CHARACTER_DIRECTIVE : NORMAL_FACE_DIRECTIVE;
+}
+
+function getStyleMotionHint(styleKey: StyleProfileKey): string {
+  if (styleKey === 'lego') return 'Motion: crisp subtle stop-motion miniature rhythm.';
+  if (styleKey === 'roblox')
+    return 'Motion: bouncy playful game-avatar movement. Clean frame with no UI text or HUD.';
+  if (styleKey === 'minecraft')
+    return 'Motion: crisp blocky hinged-arm voxel movement. Clean frame with no UI text or HUD.';
+  return '';
+}
+
+function sanitizeBrandTrademarks(text: string): string {
+  return String(text || '')
+    .replace(/\blego\b/gi, 'interlocking plastic brick')
+    .replace(/\broblox\b/gi, 'blocky game-avatar')
+    .replace(/\bminecraft\b/gi, 'cubic voxel')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function stripHumanSkinShadingTerms(text: string): string {
+  return String(text || '')
+    .replace(/\b(Pixar-inspired\s+3D\s+feature\s+animation|subsurface\s+skin\s+scattering|smooth\s+subsurface\s+skin|realistic\s+3D\s+skin|human\s+skin\s+pores|3D\s+Pixar)\b/gi, '')
+    .replace(/\s*,\s*,+/g, ',')
+    .replace(/\s+/g, ' ')
+    .trim();
 }
 
 type VoiceSpeechMode = 'on_screen_lip_sync' | 'off_screen_narration' | 'instrumental';
@@ -1190,13 +1273,13 @@ interface VoiceAcousticProfile {
 }
 
 const FACELESS_CHARACTER_DIRECTIVE =
-  'Islamic faceless character design, smooth blank face with zero eyes, no eyebrows, no nose, no mouth; emotion via body posture and gestures';
+  'clean minimalist stylized silhouette design, smooth matte wooden-peg or flat-2D featureless head with zero eye-socket depressions, zero nose bridge, zero mouth slit, using rear, three-quarter side, or over-the-shoulder framing to keep the silhouette natural and warm';
 
 const NORMAL_FACE_DIRECTIVE =
-  'normal expressive faces with eyes, nose, and mouth on all characters; no blank heads';
+  'all visible characters have clear warm expressive eyes with distinct pupils and catchlights, natural eyebrows, natural expressive mouth, and relaxed lively posture; never blank faces, empty eye sockets, mannequin stares, or arms glued rigidly to sides';
 
 const NO_MUSIC_DIRECTIVE =
-  'AUDIO RULE: No music, no jingle, no musical sting, no melody; ambient Foley only, clean silence between lines.';
+  'AUDIO RULE: Zero background music, piano, underscore, jingle, sting, slide whistle, electrical hum, or static buzz; crisp room and action Foley only.';
 
 const VOICE_LOCK_DIRECTIVE =
   'same speaker voice, age, gender, pitch, close-mic timbre across all scenes';
@@ -1222,6 +1305,10 @@ const VOICE_ACOUSTIC_PROFILES: Record<string, VoiceAcousticProfile> = {
     speechMode: 'on_screen_lip_sync',
     signature: `50-year-old male Indonesian mentor voice, warm mid-low pitch, steady encouraging cadence, ${VOICE_LOCK_DIRECTIVE}`
   },
+  adult_neutral: {
+    speechMode: 'on_screen_lip_sync',
+    signature: `warm natural adult Indonesian voice, clear mid-range pitch, grounded conversational cadence, ${VOICE_LOCK_DIRECTIVE}`
+  },
   musik_sfx_saja: {
     speechMode: 'instrumental',
     signature: ''
@@ -1234,7 +1321,13 @@ function enforceMaxPromptLength(prompt: string, maxChars = 1600): string {
   const sliced = normalized.slice(0, maxChars - 1);
   const lastSpace = sliced.lastIndexOf(' ');
   const safeEnd = lastSpace > maxChars * 0.7 ? lastSpace : maxChars - 1;
-  return `${sliced.slice(0, safeEnd).replace(/[,;:\s]+$/, '')}.`;
+  const trimmed = sliced
+    .slice(0, safeEnd)
+    .replace(/[,;:\s]+$/, '')
+    .replace(/\b(with|or|and|to|of|the|a|an|in|on|at|toward|from|for|by|as)$/i, '')
+    .replace(/[,;:\s]+$/, '')
+    .trim();
+  return trimmed ? `${trimmed}.` : `${sliced.slice(0, safeEnd).trim()}.`;
 }
 
 function stripFacialFeatureTerms(input: string): string {
@@ -1250,7 +1343,7 @@ function stripFacialFeatureTerms(input: string): string {
 function stripMusicTerms(text: string): string {
   return String(text || '')
     .replace(
-      /\b(absolute\s+absence\s+of\s+background\s+music|absolute\s+absence\s+of\s+music|absolutely\s+no\s+background\s+music|absolutely\s+no\s+music|zero\s+background\s+music|zero\s+music|no\s+background\s+music|no\s+bgm|no\s+music|background\s+music|musical\s+score|drum\s+beats?|music\s+beats?|background\s+beats?|rhythmic\s+beats?|bgm|music|musical|soundtrack|score|orchestra|orchestral|melody|melodic|song|songs|singing|jingle|lullaby|nasheed|humming|whistling|chime|chimes|bell|bells|piano|guitar|ukulele|violin|strings|flute|harp|drums|drumbeat|percussion|rhythm|rhythmic|synth|synthesizer|instrumental|upbeat|tune|tunes|acoustic)\b/gi,
+      /\b(absolute\s+absence\s+of\s+background\s+music|absolute\s+absence\s+of\s+music|absolutely\s+no\s+background\s+music|absolutely\s+no\s+music|zero\s+background\s+music|zero\s+music|no\s+background\s+music|no\s+bgm|no\s+music|background\s+music|musical\s+score|musical\s+sting|suspense\s+drone|ambient\s+drone|slide\s+whistle|drum\s+beats?|music\s+beats?|background\s+beats?|rhythmic\s+beats?|bgm|music|musical|soundtrack|score|orchestra|orchestral|melody|melodic|song|songs|singing|jingle|lullaby|nasheed|humming|whistling|whistle|sting|stings|chime|chimes|bell|bells|piano|guitar|ukulele|violin|strings|flute|harp|drums|drumbeat|percussion|rhythm|rhythmic|synth|synthesizer|instrumental|upbeat|tune|tunes|acoustic)\b/gi,
       ''
     )
     .replace(/\b(absolute\s+absence\s+of|absolutely\s+no|and|with|plus|or)\s*(?=[,.;:!?]|$)/gi, '')
@@ -1261,9 +1354,30 @@ function stripMusicTerms(text: string): string {
     .trim();
 }
 
+function stripBuzzAndDroneSfx(sfxText: string, userIdea = ''): string {
+  const ideaAllowsBuzz = /\b(listrik|electric|neon|lampu\s+rusak|dengung|buzz|static|drone|mesin)\b/i.test(userIdea);
+  let out = String(sfxText || '');
+  if (!ideaAllowsBuzz) {
+    out = out
+      .replace(
+        /\b(distant\s+)?(faint\s+)?(ambient\s+)?(flickering\s+)?(fluorescent\s+)?(light\s+)?(electrical\s+|static\s+|quiet\s+|ambient\s+)?(buzzing|buzz|humming|hum|drone)\b/gi,
+        ''
+      )
+      .replace(/\b(of\s+a\s+flickering\s+fluorescent\s+light|and\s+absolute\s+silence\s+otherwise)\b/gi, '');
+  }
+  return out
+    .replace(/\s*,\s*,+/g, ',')
+    .replace(/\s+([,.;:!?])/g, '$1')
+    .replace(/\s+/g, ' ')
+    .replace(/^[\s,.;:]+|[\s,.;:]+$/g, '')
+    .trim();
+}
+
 const ANTI_CLICHE_PROMPT_RULES = [
   'ANCHORING: Extract >= 1 concrete object, quirk, location, or problem directly from the user input as the core conflict; never replace it with a generic mission or adventure.',
-  'PHRASE BLACKLIST: Never use "Yay!", "Yey!", "Ayo berpetualang!", "Seru banget!", "Kita berhasil!", "Wah keren!", "Halo teman-teman!", "Mari kita...", or direct-to-camera greetings (unless story_arc is pov_monolog).',
+  'SETTING CONTINUITY: Keep the exact same room lighting, architecture, and recurring props from Scene 1; never spawn random giant spiderwebs, star-void portals, or unexplained furniture unless a transition is explicitly described.',
+  'CONSISTENT POV & CONCRETE PAYOFF: Maintain strictly ONE narrative POV (either 1st-person or 3rd-person) across all scenes; forbid vague fortune-cookie endings and deliver a concrete visual/story payoff in the final scene.',
+  'PHRASE BLACKLIST: Never use "Yay!", "Yey!", "Ayo berpetualang!", "Seru banget!", "Kita berhasil!", "Wah keren!", "Halo teman-teman!", "Mari kita...", or direct-to-camera greetings (unless story_arc is pov_monolog). Never repeat the same exclamation opener across consecutive lines.',
   'VISUAL BLACKLIST: Forbid characters gathering center-frame to jump, clap, wave, or smile together at the camera.',
   'CONSECUTIVE SCENE CONSTRAINT: Every two adjacent scenes MUST have a different camera_shot AND a different pacing.'
 ].join(' ');
@@ -1318,7 +1432,10 @@ function resolveVoiceAcousticProfile(voiceInput: string): VoiceAcousticProfile {
   if (v === 'profesor_bijak' || v.includes('profesor') || v.includes('bijak')) {
     return VOICE_ACOUSTIC_PROFILES.profesor_bijak;
   }
-  return VOICE_ACOUSTIC_PROFILES.anak_ceria;
+  if (v === 'anak_ceria' || v.includes('anak') || v.includes('bocah')) {
+    return VOICE_ACOUSTIC_PROFILES.anak_ceria;
+  }
+  return VOICE_ACOUSTIC_PROFILES.adult_neutral;
 }
 
 function cleanProseFragment(input: unknown): string {
@@ -1455,7 +1572,7 @@ const GENRE_STYLE_NOTES: Record<ConcreteGenreMood, { pacing: string; lighting: s
   slice_of_life_cozy: {
     pacing: 'quiet_observation',
     lighting: 'soft natural window light and gentle afternoon shadows',
-    sfx: 'distant breeze, soft footsteps, ceramic cup tap, quiet room hum'
+    sfx: 'distant breeze, soft footsteps, ceramic cup tap, quiet room tone'
   },
   misteri_ringan: {
     pacing: 'slow_build',
@@ -1470,7 +1587,7 @@ const GENRE_STYLE_NOTES: Record<ConcreteGenreMood, { pacing: string; lighting: s
   dokumenter_parodi: {
     pacing: 'deadpan_pause',
     lighting: 'observational handheld documentary natural light',
-    sfx: 'ambient room hum, subtle microphone rustle, real-world foley'
+    sfx: 'soft room ambience, subtle microphone rustle, real-world foley'
   },
   plot_twist: {
     pacing: 'beat_drop',
@@ -1524,8 +1641,11 @@ function resolveMusicCue(
 function buildCharacterVisualDna(
   bible: unknown,
   fallbackIdea: string,
-  facelessCharacter = false
+  facelessCharacter = false,
+  styleInput = ''
 ): string {
+  const styleKey = resolveStyleKey(styleInput);
+  const styleFaceDirective = getStyleFaceDirective(styleKey, facelessCharacter);
   let base = '';
   if (typeof bible === 'string' && bible.trim()) {
     const cleaned = cleanProseFragment(bible);
@@ -1542,16 +1662,31 @@ function buildCharacterVisualDna(
   }
 
   if (!base) {
-    base = facelessCharacter
-      ? `a grounded character inspired by "${cleanProseFragment(fallbackIdea)}", wearing everyday layered clothing with distinct silhouette and consistent colors`
-      : `a grounded character inspired by "${cleanProseFragment(fallbackIdea)}", with expressive eyes, natural hair, and everyday layered clothing in consistent colors`;
+    if (styleKey === 'lego') {
+      base = `a cylindrical-headed interlocking plastic brick minifigure inspired by "${cleanProseFragment(fallbackIdea)}", wearing painted plastic outfit and C-shaped hands`;
+    } else if (styleKey === 'roblox') {
+      base = `a smooth glossy rounded-rectangular blocky game avatar inspired by "${cleanProseFragment(fallbackIdea)}", wearing vibrant painted outfit`;
+    } else if (styleKey === 'minecraft') {
+      base = `a cubic pixel-art sandbox character with square voxel head and hinged blocky limbs inspired by "${cleanProseFragment(fallbackIdea)}"`;
+    } else {
+      base = facelessCharacter
+        ? `a stylized minimalist character inspired by "${cleanProseFragment(fallbackIdea)}", wearing everyday layered clothing with distinct silhouette and consistent colors`
+        : `a grounded character inspired by "${cleanProseFragment(fallbackIdea)}", with warm expressive eyes, natural hair, lively posture, and everyday layered clothing in consistent colors`;
+    }
+  }
+
+  if (isBlockyGameOrToyStyle(styleKey)) {
+    base = sanitizeBrandTrademarks(stripHumanSkinShadingTerms(base));
   }
 
   if (facelessCharacter) {
-    const sanitized = stripFacialFeatureTerms(base);
-    return `${sanitized}, ${FACELESS_CHARACTER_DIRECTIVE}`;
+    const sanitized = stripFacialFeatureTerms(base)
+      .replace(/\b(faceless\s+islamic\s+style\s+design|completely\s+blank\s+face\s+with\s+zero|meaning\s+completely\s+blank\s+face)\b/gi, '')
+      .replace(/\s+/g, ' ')
+      .trim();
+    return `${enforceMaxPromptLength(sanitized, 180)} ${styleFaceDirective}`;
   }
-  return base;
+  return enforceMaxPromptLength(base, 220);
 }
 
 function buildWorldVisualDna(
@@ -1590,11 +1725,20 @@ interface BuildCinematicVeoPromptParams {
 
 function buildCinematicVeoPrompt(params: BuildCinematicVeoPromptParams): string {
   const MAX_PROMPT_CHARS = 1600;
+  const styleKey = resolveStyleKey(params.style);
+  const styleFaceDirective = getStyleFaceDirective(styleKey, Boolean(params.facelessCharacter));
+  const styleMotionHint = getStyleMotionHint(styleKey);
   const aspectText =
-    params.aspectRatio === 'landscape' ? '16:9 widescreen' : '9:16 vertical';
+    params.aspectRatio === 'landscape'
+      ? '16:9 widescreen framing'
+      : '9:16 vertical portrait framing';
   const rawStyleProfile = resolveStyleRenderProfile(params.style);
   const styleWithoutFace = params.facelessCharacter
-    ? stripFacialFeatureTerms(rawStyleProfile)
+    ? isBlockyGameOrToyStyle(styleKey)
+      ? `${stripFacialFeatureTerms(rawStyleProfile)}, ${styleFaceDirective}`
+      : `clean stylized flat-matte minimalist animation, non-photorealistic silhouette, rear or side-angle framing, ${stripFacialFeatureTerms(
+          stripHumanSkinShadingTerms(rawStyleProfile)
+        )}`
     : rawStyleProfile;
   const effectiveNoMusic =
     Boolean(params.noMusic) || params.storyDna.music_direction === 'none_ambient';
@@ -1605,14 +1749,20 @@ function buildCinematicVeoPrompt(params: BuildCinematicVeoPromptParams): string 
   const voiceSignature = effectiveNoMusic
     ? stripMusicTerms(voiceProfile.signature)
     : voiceProfile.signature;
-  const camera = cleanProseFragment(params.cameraFraming) || 'Smooth eye-level shot';
+  const camera = cleanProseFragment(params.cameraFraming) || 'Smooth eye-level off-center shot';
   const rawCharDna = cleanProseFragment(params.characterVisualLock);
-  const charDna = params.facelessCharacter
-    ? rawCharDna.includes('Islamic faceless character design')
-      ? rawCharDna
-      : `${stripFacialFeatureTerms(rawCharDna)}, ${FACELESS_CHARACTER_DIRECTIVE}`
+  const baseCharDna = isBlockyGameOrToyStyle(styleKey)
+    ? sanitizeBrandTrademarks(stripHumanSkinShadingTerms(rawCharDna))
     : rawCharDna;
-  const worldDna = cleanProseFragment(params.worldVisualLock);
+  const charDna = params.facelessCharacter
+    ? baseCharDna.includes(styleFaceDirective)
+      ? baseCharDna
+      : `${stripFacialFeatureTerms(baseCharDna)}, ${styleFaceDirective}`
+    : baseCharDna;
+  const rawWorldDna = cleanProseFragment(params.worldVisualLock);
+  const worldDna = isBlockyGameOrToyStyle(styleKey)
+    ? sanitizeBrandTrademarks(stripHumanSkinShadingTerms(rawWorldDna))
+    : rawWorldDna;
   const bridge = params.continuityBridge ? cleanProseFragment(params.continuityBridge) : '';
   const rawAction = cleanProseFragment(params.actionDescription);
   const dedupedRawAction = rawCharDna
@@ -1621,7 +1771,10 @@ function buildCinematicVeoPrompt(params: BuildCinematicVeoPromptParams): string 
   const actionNoFace = params.facelessCharacter
     ? stripFacialFeatureTerms(dedupedRawAction)
     : dedupedRawAction;
-  const action = effectiveNoMusic ? stripMusicTerms(actionNoFace) : actionNoFace;
+  const actionCleanBrand = isBlockyGameOrToyStyle(styleKey)
+    ? sanitizeBrandTrademarks(stripHumanSkinShadingTerms(actionNoFace))
+    : actionNoFace;
+  const action = effectiveNoMusic ? stripMusicTerms(actionCleanBrand) : actionCleanBrand;
 
   const isSilentMode =
     params.storyDna.audio_mode === 'silent_foley' ||
@@ -1633,7 +1786,8 @@ function buildCinematicVeoPrompt(params: BuildCinematicVeoPromptParams): string 
 
   const genreNotes = GENRE_STYLE_NOTES[params.storyDna.genre_mood];
   const rawSfx = cleanProseFragment(params.sfxAndMusic);
-  const sanitizedSfx = effectiveNoMusic ? stripMusicTerms(rawSfx) : rawSfx;
+  const buzzCleanSfx = stripBuzzAndDroneSfx(rawSfx, action);
+  const sanitizedSfx = effectiveNoMusic ? stripMusicTerms(buzzCleanSfx) : buzzCleanSfx;
   const cleanedSfx =
     sanitizedSfx && sanitizedSfx.length >= 6 ? sanitizedSfx : genreNotes.sfx;
   const musicCue =
@@ -1651,23 +1805,29 @@ function buildCinematicVeoPrompt(params: BuildCinematicVeoPromptParams): string 
     ? `Natural SFX: ${cleanedSfx}. ${NO_MUSIC_DIRECTIVE}`
     : `SFX: ${cleanedSfx}.${musicCue}`;
 
+  let continuousActingCue = '';
+
   if (isSilentMode) {
     audioSentence = effectiveNoMusic
-      ? `No dialogue, no narration, no talking. Pure diegetic foley: ${cleanedSfx}. ${NO_MUSIC_DIRECTIVE}`
-      : `No dialogue, no narration, no talking. Pure diegetic foley: ${cleanedSfx}.${musicCue}`;
+      ? `No dialogue, no narration, no talking (characters keep mouths closed and natural). Pure diegetic foley: ${cleanedSfx}. ${NO_MUSIC_DIRECTIVE}`
+      : `No dialogue, no narration, no talking (characters keep mouths closed and natural). Pure diegetic foley: ${cleanedSfx}.${musicCue}`;
+    continuousActingCue =
+      'Continuous purposeful acting across all 8s, no dead stare.';
   } else if (cleanedDialogue) {
     if (params.facelessCharacter) {
       const charVoiceSig =
         params.storyDna.audio_mode === 'dialog_karakter' && voiceProfile.speechMode === 'off_screen_narration'
-          ? VOICE_ACOUSTIC_PROFILES.anak_ceria.signature
+          ? VOICE_ACOUSTIC_PROFILES.adult_neutral.signature
           : voiceSignature;
       audioSentence = `Close-mic voiceover (zero mouth movement) in ${charVoiceSig}: "${cleanedDialogue}". Natural SFX: ${cleanedSfx}.${
         effectiveNoMusic ? ` ${NO_MUSIC_DIRECTIVE}` : musicCue
       }`;
+      continuousActingCue =
+        'Character performs continuous purposeful physical acting across the full 8 seconds with no dead-stare pauses.';
     } else if (params.storyDna.audio_mode === 'dialog_karakter') {
       const charVoiceSig =
         voiceProfile.speechMode === 'off_screen_narration'
-          ? VOICE_ACOUSTIC_PROFILES.anak_ceria.signature
+          ? VOICE_ACOUSTIC_PROFILES.adult_neutral.signature
           : voiceSignature;
       audioSentence = `On-screen character dialogue with natural lip-sync in ${charVoiceSig}: "${cleanedDialogue}". Natural SFX: ${cleanedSfx}.${
         effectiveNoMusic ? ` ${NO_MUSIC_DIRECTIVE}` : musicCue
@@ -1687,9 +1847,11 @@ function buildCinematicVeoPrompt(params: BuildCinematicVeoPromptParams): string 
           : params.storyDna.audio_mode === 'narator_dramatis'
           ? `dramatic cinematic Indonesian narrator voice (${pacingHint})`
           : `${voiceSignature} (${pacingHint})`;
-      audioSentence = `Off-screen narration in ${narrationTone}: "${cleanedDialogue}". Natural SFX: ${cleanedSfx}.${
+      audioSentence = `Off-screen narration (character keeps mouth closed and natural, not speaking aloud) in ${narrationTone}: "${cleanedDialogue}". Natural SFX: ${cleanedSfx}.${
         effectiveNoMusic ? ` ${NO_MUSIC_DIRECTIVE}` : musicCue
       }`;
+      continuousActingCue =
+        'Character performs continuous purposeful physical acting across the full 8 seconds with no dead-stare pauses.';
     } else {
       audioSentence = `On-screen character dialogue with natural lip-sync in ${voiceSignature}: "${cleanedDialogue}". Natural SFX: ${cleanedSfx}.${
         effectiveNoMusic ? ` ${NO_MUSIC_DIRECTIVE}` : musicCue
@@ -1698,10 +1860,18 @@ function buildCinematicVeoPrompt(params: BuildCinematicVeoPromptParams): string 
   }
 
   const qualityAnchor = params.facelessCharacter
-    ? 'Smooth 24fps, consistent proportions, blank faceless head throughout.'
-    : `Smooth 24fps, consistent proportions, ${NORMAL_FACE_DIRECTIVE}.`;
+    ? `Smooth 24fps, consistent proportions, ${styleFaceDirective}.`
+    : `Smooth 24fps, consistent proportions, ${styleFaceDirective}.`;
 
-  const motionSentence = bridge ? `${bridge} ${action}` : action;
+  const baseMotion = [bridge, action].filter(Boolean).join(' ');
+  const punctuatedMotion = baseMotion
+    ? baseMotion.endsWith('.') || baseMotion.endsWith('!') || baseMotion.endsWith('?')
+      ? baseMotion
+      : `${baseMotion}.`
+    : '';
+  const motionSentence = [punctuatedMotion, styleMotionHint, continuousActingCue]
+    .filter(Boolean)
+    .join(' ');
   const normalizedMotion = motionSentence.endsWith('.') ? motionSentence : `${motionSentence}.`;
 
   const fullPrompt = [opener, propClause, normalizedMotion, styleSentence, audioSentence, qualityAnchor]
@@ -1849,7 +2019,8 @@ app.post('/api/studio/prompts/enhance', requireQizaSession, async (req: Request,
     const charLock = buildCharacterVisualDna(
       sb.character_bible ?? body.previousCharacterBible,
       rawIdea,
-      facelessCharacter
+      facelessCharacter,
+      style
     );
     const worldLock = buildWorldVisualDna(sb.world_setting, rawIdea, storyDna.genre_mood);
     const cameraFraming =
@@ -1877,9 +2048,10 @@ app.post('/api/studio/prompts/enhance', requireQizaSession, async (req: Request,
         );
     const genreNotes = GENRE_STYLE_NOTES[storyDna.genre_mood];
     const rawSfxText = cleanProseFragment(sb.sfx_ambience || sbAudio.sfx_and_music);
+    const buzzFreeSingleSfx = stripBuzzAndDroneSfx(rawSfxText, rawIdea);
     const sfxText = effectiveNoMusic
-      ? stripMusicTerms(rawSfxText) || genreNotes.sfx
-      : rawSfxText || genreNotes.sfx;
+      ? stripMusicTerms(buzzFreeSingleSfx) || genreNotes.sfx
+      : buzzFreeSingleSfx || genreNotes.sfx;
     const musicCue = resolveMusicCue(storyDna.music_direction, effectiveNoMusic, 0, 1);
 
     const compiledVeoPrompt = buildCinematicVeoPrompt({
@@ -2019,19 +2191,19 @@ app.post('/api/studio/episodes/storyboard', requireQizaSession, async (req: Requ
 
   const CAMERA_PROGRESSION_HINTS: Record<number, string[]> = {
     2: [
-      'wide establishing shot, static camera',
-      'low-angle reverse-angle close shot for the final turn'
+      'wide off-center rule-of-thirds establishing shot with foreground framing elements, slow push-in',
+      'low-angle reverse-angle close shot for the concrete payoff reveal'
     ],
     3: [
-      'wide establishing shot, static camera',
-      'over-the-shoulder medium tracking shot focusing on hands and prop reaction',
-      'low-angle close-up reveal shot'
+      'wide off-center rule-of-thirds establishing shot with foreground framing elements, slow push-in',
+      'tight angled over-the-shoulder shot past foreground props focusing on character reaction and hands',
+      'low-angle prop-to-face reveal shot tilting up for the final payoff'
     ],
     4: [
-      'wide establishing shot, static camera',
-      'extreme close-up reaction shot on character face and prop',
-      'over-the-shoulder medium tracking shot showing the mishap',
-      'low-angle wide-to-medium punchline shot'
+      'wide off-center rule-of-thirds establishing shot with foreground framing elements, slow push-in',
+      'tight angled over-the-shoulder shot past foreground props focusing on character reaction and hands',
+      'low-angle diagonal side-tracking medium shot moving across the room',
+      'tight macro prop-to-face reveal shot tilting up for the concrete story payoff'
     ]
   };
 
@@ -2069,6 +2241,8 @@ app.post('/api/studio/episodes/storyboard', requireQizaSession, async (req: Requ
   const priorActions: string[] = [];
   const usedCameras = new Set<string>();
   const usedPacings = new Set<string>();
+  let lockedPovMode: '1st' | '3rd' | null = null;
+  let lastExclamationOpener = '';
 
   for (let i = 0; i < sceneCount; i++) {
     const sceneNumber = i + 1;
@@ -2077,26 +2251,33 @@ app.post('/api/studio/episodes/storyboard', requireQizaSession, async (req: Requ
     const suggestedPacing = PACING_BY_INDEX[i % PACING_BY_INDEX.length];
 
     const faceRule = facelessCharacter
-      ? 'Faceless Islamic style: blank face, zero eyes/nose/mouth.'
-      : 'Normal expressive faces on ALL characters (no blank/mannequin heads).';
+      ? 'Stylized minimalist silhouette design (wooden-peg or flat-2D featureless head, rear/three-quarter/side framing, zero eye-socket shadows).'
+      : 'Normal warm expressive eyes with pupils/catchlights, eyebrows, and lively posture on ALL characters (no blank/mannequin heads).';
 
     const audioRule = isSilentEpisode
       ? 'Audio: silent_foley (empty dialogue, diegetic Foley only).'
       : storyDna.audio_mode === 'dialog_karakter'
-      ? 'Audio: dialog_karakter (fresh character lip-sync line in Indonesian).'
-      : `Audio: ${storyDna.audio_mode} (fresh narrator line in Indonesian).`;
+      ? 'Audio: dialog_karakter (fresh character lip-sync line in Indonesian, no repeated exclamation opener).'
+      : `Audio: ${storyDna.audio_mode} (fresh narrator line in Indonesian, consistent 1st OR 3rd person POV across ALL scenes, no vague fortune-cookie ending).`;
 
-    const noMusicRule = effectiveNoMusic ? 'No BGM/music/melody; Foley only.' : '';
+    const noMusicRule = effectiveNoMusic
+      ? 'No BGM/music/melody/whistle/hum/buzz; crisp Foley only.'
+      : 'No electrical buzz/hum SFX unless requested.';
     const lastActionSnippet =
       priorActions.length > 0
-        ? `Prev: ${priorActions[priorActions.length - 1].slice(0, 120)}. Advance to NEW blocking/turn, never repeat prior verb.`
+        ? `Prev: ${priorActions[priorActions.length - 1].slice(0, 110)}. Advance to NEW blocking/turn in same locked room (${worldVisualDna.slice(0, 90)}), never repeat prior verb or spawn random spiderwebs/portals.`
         : 'Start mid-situation on concrete object/problem, no greetings.';
+    const payoffRule =
+      sceneNumber === sceneCount
+        ? 'FINAL SCENE: Deliver a concrete visual/story payoff tied to the user idea (no vague philosophical quote).'
+        : '';
 
     const progressionDirective = [
       `Scene ${sceneNumber}/${sceneCount} (${actLabel}).`,
       `DNA: ${storyDna.genre_mood}/${storyDna.story_arc}/${storyDna.audience_tone}.`,
       `Cam: ${suggestedCamera}.`,
       lastActionSnippet,
+      payoffRule,
       faceRule,
       audioRule,
       noMusicRule,
@@ -2212,7 +2393,7 @@ app.post('/api/studio/episodes/storyboard', requireQizaSession, async (req: Requ
         typeof sb.title === 'string' && sb.title.trim()
           ? sb.title.trim()
           : 'Episode Animasi';
-      characterVisualDna = buildCharacterVisualDna(runningBible, rawIdea, facelessCharacter);
+      characterVisualDna = buildCharacterVisualDna(runningBible, rawIdea, facelessCharacter, style);
       worldVisualDna = buildWorldVisualDna(sb.world_setting, rawIdea, storyDna.genre_mood);
       propContinuity =
         enforceMaxPromptLength(
@@ -2248,7 +2429,7 @@ app.post('/api/studio/episodes/storyboard', requireQizaSession, async (req: Requ
     priorActions.push(fullAction);
 
     const sbAudio = sb.audio && typeof sb.audio === 'object' ? (sb.audio as Record<string, any>) : {};
-    const dialogueOrVo = isSilentEpisode
+    let dialogueOrVo = isSilentEpisode
       ? ''
       : sanitizeBlacklistedPhrases(
           trimDialogueForDuration(
@@ -2258,10 +2439,45 @@ app.post('/api/studio/episodes/storyboard', requireQizaSession, async (req: Requ
           storyDna.story_arc === 'pov_monolog'
         );
 
+    if (dialogueOrVo) {
+      // Lock 1st-person vs 3rd-person POV across all scenes
+      const hasFirstPerson = /\b(aku|saya)\b|[a-z]{3,}ku\b/i.test(dialogueOrVo);
+      const hasThirdPerson = /\b(dia|ia)\b|[a-z]{3,}nya\b/i.test(dialogueOrVo);
+      if (!lockedPovMode) {
+        if (hasFirstPerson && !hasThirdPerson) lockedPovMode = '1st';
+        else if (hasThirdPerson) lockedPovMode = '3rd';
+      } else if (lockedPovMode === '1st' && hasThirdPerson && !hasFirstPerson) {
+        dialogueOrVo = dialogueOrVo
+          .replace(/\b([a-z]{3,})nya\b/gi, '$1ku')
+          .replace(/\b(dia|ia)\b/gi, 'aku');
+      } else if (lockedPovMode === '3rd' && hasFirstPerson && !hasThirdPerson) {
+        dialogueOrVo = dialogueOrVo
+          .replace(/\b([a-z]{3,})ku\b/gi, '$1nya')
+          .replace(/\b(aku|saya)\b/gi, 'dia');
+      }
+
+      // Avoid repeating the same exclamation opener across consecutive scenes
+      const openerMatch = dialogueOrVo.match(/^(aduh|ups|wah|lho|loh|eh|astaga)[,!.\s]+/i);
+      if (openerMatch) {
+        const currentOpener = openerMatch[1].toLowerCase();
+        if (currentOpener === lastExclamationOpener) {
+          dialogueOrVo = dialogueOrVo.slice(openerMatch[0].length).trim();
+          if (dialogueOrVo) {
+            dialogueOrVo = dialogueOrVo.charAt(0).toUpperCase() + dialogueOrVo.slice(1);
+          }
+        } else {
+          lastExclamationOpener = currentOpener;
+        }
+      } else {
+        lastExclamationOpener = '';
+      }
+    }
+
     const rawSfx = cleanProseFragment(sb.sfx_ambience || sbAudio.sfx_and_music);
+    const buzzFreeSfx = stripBuzzAndDroneSfx(rawSfx, rawIdea);
     const sfxAmbience = effectiveNoMusic
-      ? stripMusicTerms(rawSfx) || genreNotes.sfx
-      : rawSfx || genreNotes.sfx;
+      ? stripMusicTerms(buzzFreeSfx) || genreNotes.sfx
+      : buzzFreeSfx || genreNotes.sfx;
 
     const sceneMusicCue = resolveMusicCue(
       storyDna.music_direction,

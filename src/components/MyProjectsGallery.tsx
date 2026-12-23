@@ -23,7 +23,7 @@ import {
   X
 } from 'lucide-react';
 import { CREDIT_COSTS, formatCreditBadge } from '../config/credits';
-import { MEDIA_ASSETS } from '../config/mediaAssets';
+import { getStyleDisplayLabel, MEDIA_ASSETS } from '../config/mediaAssets';
 import {
   deleteProject,
   fetchProtectedStudioVideo,
@@ -429,7 +429,7 @@ export const MyProjectsGallery: React.FC<MyProjectsGalleryProps> = ({
                               {sc.title}
                             </h4>
                             <p className="text-[11px] text-slate-500 mt-0.5 truncate">
-                              {sc.duration}s · {sc.aspectRatio} · {sc.style}
+                              {sc.duration}s · {sc.aspectRatio} · {getStyleDisplayLabel(sc.style)}
                             </p>
                           </div>
 

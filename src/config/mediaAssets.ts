@@ -15,7 +15,26 @@ export type VisualStyleKey =
   | 'adventureAnime'
   | 'claymation'
   | 'watercolorStorybook'
-  | 'toyBlocks';
+  | 'lego'
+  | 'roblox'
+  | 'minecraft';
+
+export function getStyleDisplayLabel(styleValue?: string): string {
+  const s = String(styleValue || '').trim().toLowerCase();
+  if (!s) return 'Kartun 3D';
+  if (
+    s === 'lego' ||
+    s === 'toy brick world' ||
+    s === 'toyblocks' ||
+    s === 'toy_brick' ||
+    s === 'dunia balok'
+  ) {
+    return 'Lego';
+  }
+  if (s === 'roblox') return 'Roblox';
+  if (s === 'minecraft') return 'Minecraft';
+  return String(styleValue).trim();
+}
 
 export interface MediaAssetEntry {
   src: string;
@@ -40,9 +59,17 @@ export const MEDIA_ASSETS = {
       src: '',
       alt: 'Ilustrasi gaya Buku Dongeng Cat Air'
     },
-    toyBlocks: {
+    lego: {
       src: '',
-      alt: 'Ilustrasi gaya Dunia Balok & Mainan'
+      alt: 'Ilustrasi gaya Lego (Stop-motion balok plastik & minifigure)'
+    },
+    roblox: {
+      src: '',
+      alt: 'Ilustrasi gaya Roblox (Avatar kotak mulus & map warna-warni)'
+    },
+    minecraft: {
+      src: '',
+      alt: 'Ilustrasi gaya Minecraft (Voxel pixel-art serba kubus)'
     }
   } satisfies Record<VisualStyleKey, MediaAssetEntry>,
 

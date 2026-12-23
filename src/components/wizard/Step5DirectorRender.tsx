@@ -36,6 +36,7 @@ import {
   formatStudentBalance,
   getRenderVideoCreditCost
 } from '../../config/credits';
+import { getStyleDisplayLabel } from '../../config/mediaAssets';
 import {
   cancelStudioJob,
   createStudioJob,
@@ -532,7 +533,7 @@ export const Step5DirectorRender: React.FC<Step5DirectorRenderProps> = ({
             Sutradara AI Sedang Menulis Storyboard...
           </h2>
           <p className="text-xs sm:text-sm text-slate-600 max-w-md mx-auto">
-            Menggabungkan idemu dengan gaya <strong>{style}</strong>, suara{' '}
+            Menggabungkan idemu dengan gaya <strong>{getStyleDisplayLabel(style)}</strong>, suara{' '}
             <strong>{voice}</strong>, dan format{' '}
             <strong>{aspectRatio === 'landscape' ? '16:9' : '9:16'}</strong>.
           </p>
