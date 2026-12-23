@@ -450,13 +450,16 @@ export async function enhanceEpisodeStoryboard(
   };
 }
 
-export async function fetchCreditBalance(): Promise<{ balance: number }> {
+export async function fetchCreditBalance(): Promise<{
+  balance: number;
+  isUnlimited?: boolean;
+}> {
   const res = await fetch('/api/credits/balance', {
     method: 'GET',
     credentials: 'include',
     headers: buildHeaders()
   });
-  return handleJsonResponse<{ balance: number }>(
+  return handleJsonResponse<{ balance: number; isUnlimited?: boolean }>(
     res,
     'Gagal memeriksa saldo kredit saat ini.'
   );

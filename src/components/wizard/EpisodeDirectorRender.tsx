@@ -30,6 +30,7 @@ import {
 } from 'lucide-react';
 import {
   formatCreditBadge,
+  formatStudentBalance,
   getEpisodeEstimatedCredits,
   getRenderVideoCreditCost
 } from '../../config/credits';
@@ -74,6 +75,7 @@ interface EpisodeDirectorRenderProps {
   storyDna?: StoryDna;
   onRerollStoryDna?: () => StoryDna;
   studentCredits?: number;
+  isUnlimitedCredits?: boolean;
   onCreditsChange?: (nextBalance: number) => void;
   duration: VideoDuration;
   aspectRatio: VideoAspectRatio;
@@ -129,6 +131,7 @@ export const EpisodeDirectorRender: React.FC<EpisodeDirectorRenderProps> = ({
   storyDna,
   onRerollStoryDna,
   studentCredits,
+  isUnlimitedCredits = false,
   onCreditsChange,
   duration,
   aspectRatio,
@@ -619,7 +622,9 @@ export const EpisodeDirectorRender: React.FC<EpisodeDirectorRenderProps> = ({
   const remainingScenesCount = Math.max(0, scenes.length - completedCount);
   const renderOnlyRemainingCredits = getRenderVideoCreditCost(duration) * remainingScenesCount;
   const hasInsufficientCredits =
-    typeof studentCredits === 'number' && studentCredits < renderOnlyRemainingCredits;
+    !isUnlimitedCredits &&
+    typeof studentCredits === 'number' &&
+    studentCredits < renderOnlyRemainingCredits;
   const totalEstimatedCredits = getEpisodeEstimatedCredits(episodeSceneCount, duration);
   const isBusy = pipelineStage === 'rendering' || pipelineStage === 'merging';
 
@@ -927,7 +932,7 @@ export const EpisodeDirectorRender: React.FC<EpisodeDirectorRenderProps> = ({
                   </div>
                 )}
 
-                {typeof studentCredits === 'number' && (
+                {(typeof studentCredits === 'number' || isUnlimitedCredits) && (
                   <div
                     className={`p-3.5 rounded-2xl border text-xs font-bold flex flex-wrap items-center justify-between gap-2 ${
                       hasInsufficientCredits
@@ -938,11 +943,16 @@ export const EpisodeDirectorRender: React.FC<EpisodeDirectorRenderProps> = ({
                     <span className="flex items-center gap-1.5">
                       <Coins className="w-4 h-4 text-amber-500 shrink-0" />
                       <span>
-                        Saldo Kamu: <strong className="tabular-nums">{studentCredits} Kredit</strong>
+                        Saldo Kamu:{' '}
+                        <strong className="tabular-nums">
+                          {formatStudentBalance(studentCredits ?? 0, isUnlimitedCredits)}
+                        </strong>
                       </span>
                     </span>
                     <span className="tabular-nums">
-                      {hasInsufficientCredits
+                      {isUnlimitedCredits
+                        ? 'Mode Unlimited · Bebas Render'
+                        : hasInsufficientCredits
                         ? `Token belum cukup (butuh ${renderOnlyRemainingCredits} Kredit)`
                         : `Biaya Render (${remainingScenesCount} adegan): ${formatCreditBadge(renderOnlyRemainingCredits)}`}
                     </span>

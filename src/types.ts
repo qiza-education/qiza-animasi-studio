@@ -60,11 +60,13 @@ export type CharacterBible = Record<string, unknown> | string | null;
 
 export interface QizaStudent {
   user_id: string;
+  email?: string;
   name: string;
   jenjang?: string;
   kelas?: string;
   plan?: string;
   credits: number;
+  isUnlimited?: boolean;
 }
 
 export interface SsoStatusResponse {
@@ -201,6 +203,7 @@ export interface StudioJob {
   refId?: string;
   refunded?: boolean;
   balanceAfter?: number;
+  isUnlimited?: boolean;
   result?: StudioJobResult;
   [key: string]: unknown;
 }

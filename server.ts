@@ -45,11 +45,43 @@ const SSO_AUD = 'animasi.qiza.my.id';
 
 export interface QizaStudentProfile {
   user_id: string;
+  email?: string;
   name: string;
   jenjang?: string;
   kelas?: string;
   plan?: string;
   credits: number;
+  isUnlimited?: boolean;
+}
+
+function parseCsvEnvSet(rawValue: string | undefined, lowercase = false): Set<string> {
+  if (!rawValue) return new Set();
+  return new Set(
+    rawValue
+      .split(',')
+      .map((entry) => (lowercase ? entry.trim().toLowerCase() : entry.trim()))
+      .filter(Boolean)
+  );
+}
+
+export function hasUnlimitedCredits(
+  user?: (Partial<QizaStudentProfile> & { id?: string }) | null
+): boolean {
+  if (!user) return false;
+  if (String(user.plan || '').trim().toLowerCase() === 'admin') {
+    return true;
+  }
+  const allowedEmails = parseCsvEnvSet(process.env.UNLIMITED_CREDIT_EMAILS, true);
+  const userEmail = String(user.email || '').trim().toLowerCase();
+  if (userEmail && allowedEmails.has(userEmail)) {
+    return true;
+  }
+  const allowedUserIds = parseCsvEnvSet(process.env.UNLIMITED_CREDIT_USER_IDS, false);
+  const userId = String(user.user_id || user.id || '').trim();
+  if (userId && allowedUserIds.has(userId)) {
+    return true;
+  }
+  return false;
 }
 
 export interface QizaSessionData {
@@ -402,8 +434,10 @@ app.post('/api/sso/validate', async (req: Request, res: Response) => {
     }
 
     const rawUser = portalData.student || portalData.user || portalData;
+    const rawEmail = rawUser.email || rawUser.user_email || rawUser.mail;
     const student: QizaStudentProfile = {
       user_id: String(rawUser.user_id || rawUser.id || rawUser.sub || ''),
+      email: typeof rawEmail === 'string' && rawEmail.trim() ? rawEmail.trim().toLowerCase() : undefined,
       name: String(rawUser.name || rawUser.full_name || 'Siswa Kelas Qiza'),
       jenjang: rawUser.jenjang ? String(rawUser.jenjang) : undefined,
       kelas: rawUser.kelas ? String(rawUser.kelas) : undefined,
@@ -432,10 +466,11 @@ app.post('/api/sso/validate', async (req: Request, res: Response) => {
     const liveBalance = await ensureCreditAccount(student.user_id, student.credits).catch(
       () => student.credits
     );
+    const isUnlimited = hasUnlimitedCredits(student);
 
     return res.json({
       authenticated: true,
-      student: { ...student, credits: liveBalance },
+      student: { ...student, credits: liveBalance, isUnlimited },
       sessionToken: signedSession
     });
   } catch (err: any) {
@@ -457,7 +492,11 @@ app.get('/api/sso/me', async (req: Request, res: Response) => {
     ).catch(() => session.student.credits);
     return res.json({
       authenticated: true,
-      student: { ...session.student, credits: liveBalance }
+      student: {
+        ...session.student,
+        credits: liveBalance,
+        isUnlimited: hasUnlimitedCredits(session.student)
+      }
     });
   }
 
@@ -503,8 +542,10 @@ app.get('/api/credits/balance', requireQizaSession, async (req: Request, res: Re
   const balance = await ensureCreditAccount(student.user_id, student.credits).catch(
     () => student.credits
   );
+  const isUnlimited = hasUnlimitedCredits(student);
   return res.json({
     balance,
+    isUnlimited,
     costs: CREDIT_COSTS
   });
 });
@@ -842,15 +883,88 @@ async function deductCreditsAtomic(params: {
   initialCredits: number;
   cost: number;
   idempotencyKey: string;
+  isUnlimited?: boolean;
 }): Promise<{
   ok: boolean;
   ledgerId: string;
   balanceAfter: number;
   alreadyExists?: boolean;
   existingJobId?: string;
+  unlimitedBypass?: boolean;
 }> {
   const cost = Math.max(0, Math.floor(params.cost));
-  await ensureCreditAccount(params.userId, params.initialCredits);
+  const currentBalance = await ensureCreditAccount(params.userId, params.initialCredits);
+
+  if (params.isUnlimited) {
+    if (!pool) {
+      for (const row of memCreditLedger.values()) {
+        if (row.idempotencyKey === params.idempotencyKey) {
+          return {
+            ok: true,
+            ledgerId: row.id,
+            balanceAfter: memCreditAccounts.get(params.userId) ?? currentBalance,
+            alreadyExists: true,
+            existingJobId: row.jobId,
+            unlimitedBypass: true
+          };
+        }
+      }
+      const ledgerId = crypto.randomUUID();
+      memCreditLedger.set(ledgerId, {
+        id: ledgerId,
+        userId: params.userId,
+        idempotencyKey: params.idempotencyKey,
+        jobId: '',
+        cost: 0,
+        status: 'unlimited_bypass',
+        refunded: false
+      });
+      return {
+        ok: true,
+        ledgerId,
+        balanceAfter: memCreditAccounts.get(params.userId) ?? currentBalance,
+        unlimitedBypass: true
+      };
+    }
+
+    const client = await pool.connect();
+    try {
+      await client.query('BEGIN');
+      const existing = await client.query(
+        `SELECT id, job_id FROM qiza_animasi_credit_ledger WHERE idempotency_key = $1`,
+        [params.idempotencyKey]
+      );
+      const bal = await client.query(
+        `SELECT balance FROM qiza_animasi_credit_accounts WHERE user_id = $1`,
+        [params.userId]
+      );
+      const balanceAfter = Number(bal.rows[0]?.balance ?? currentBalance);
+      if (existing.rows.length > 0) {
+        await client.query('COMMIT');
+        return {
+          ok: true,
+          ledgerId: existing.rows[0].id,
+          balanceAfter,
+          alreadyExists: true,
+          existingJobId: existing.rows[0].job_id || undefined,
+          unlimitedBypass: true
+        };
+      }
+      const ledgerId = crypto.randomUUID();
+      await client.query(
+        `INSERT INTO qiza_animasi_credit_ledger (id, user_id, idempotency_key, cost, status, refunded)
+         VALUES ($1, $2, $3, 0, 'unlimited_bypass', FALSE)`,
+        [ledgerId, params.userId, params.idempotencyKey]
+      );
+      await client.query('COMMIT');
+      return { ok: true, ledgerId, balanceAfter, unlimitedBypass: true };
+    } catch (err) {
+      await client.query('ROLLBACK').catch(() => {});
+      throw err;
+    } finally {
+      client.release();
+    }
+  }
 
   if (!pool) {
     for (const row of memCreditLedger.values()) {
@@ -970,7 +1084,7 @@ async function refundLedgerOnce(params: {
         (params.ledgerId && row.id === params.ledgerId) ||
         (params.jobId && row.userId === params.userId && row.jobId === params.jobId);
       if (matches) {
-        if (row.refunded) {
+        if (row.refunded || row.status === 'unlimited_bypass') {
           return { refunded: false, balanceAfter: memCreditAccounts.get(params.userId) ?? 0 };
         }
         row.refunded = true;
@@ -990,14 +1104,14 @@ async function refundLedgerOnce(params: {
       ? await client.query(
           `UPDATE qiza_animasi_credit_ledger
            SET refunded = TRUE, status = 'refunded', ref_id = COALESCE($2, ref_id), updated_at = NOW()
-           WHERE id = $1 AND refunded = FALSE
+           WHERE id = $1 AND refunded = FALSE AND status <> 'unlimited_bypass'
            RETURNING cost`,
           [params.ledgerId, params.refId || null]
         )
       : await client.query(
           `UPDATE qiza_animasi_credit_ledger
            SET refunded = TRUE, status = 'refunded', ref_id = COALESCE($3, ref_id), updated_at = NOW()
-           WHERE user_id = $1 AND job_id = $2 AND refunded = FALSE
+           WHERE user_id = $1 AND job_id = $2 AND refunded = FALSE AND status <> 'unlimited_bypass'
            RETURNING cost`,
           [params.userId, params.jobId || '', params.refId || null]
         );
@@ -1655,13 +1769,15 @@ app.post('/api/studio/prompts/enhance', requireQizaSession, async (req: Request,
     (typeof req.headers['idempotency-key'] === 'string' && req.headers['idempotency-key'].trim()) ||
     crypto.randomUUID();
 
+  const isUnlimited = hasUnlimitedCredits(student);
   let deduction: Awaited<ReturnType<typeof deductCreditsAtomic>>;
   try {
     deduction = await deductCreditsAtomic({
       userId: student.user_id,
       initialCredits: student.credits,
       cost: enhanceCost,
-      idempotencyKey
+      idempotencyKey,
+      isUnlimited
     });
   } catch (err: any) {
     const sanitized = sanitizeStudioError({
@@ -1869,13 +1985,15 @@ app.post('/api/studio/episodes/storyboard', requireQizaSession, async (req: Requ
     (typeof req.headers['idempotency-key'] === 'string' && req.headers['idempotency-key'].trim()) ||
     crypto.randomUUID();
 
+  const isUnlimited = hasUnlimitedCredits(student);
   let deduction: Awaited<ReturnType<typeof deductCreditsAtomic>>;
   try {
     deduction = await deductCreditsAtomic({
       userId: student.user_id,
       initialCredits: student.credits,
       cost: episodeEnhanceCost,
-      idempotencyKey
+      idempotencyKey,
+      isUnlimited
     });
   } catch (err: any) {
     const sanitized = sanitizeStudioError({
@@ -2279,13 +2397,15 @@ app.post('/api/studio/jobs', requireQizaSession, async (req: Request, res: Respo
     (typeof body.idempotencyKey === 'string' && body.idempotencyKey.trim()) ||
     crypto.randomUUID();
 
+  const isUnlimited = hasUnlimitedCredits(student);
   let deduction: Awaited<ReturnType<typeof deductCreditsAtomic>>;
   try {
     deduction = await deductCreditsAtomic({
       userId: student.user_id,
       initialCredits: student.credits,
       cost: renderCost,
-      idempotencyKey
+      idempotencyKey,
+      isUnlimited
     });
   } catch (err: any) {
     const sanitized = sanitizeStudioError({
@@ -2367,7 +2487,8 @@ app.post('/api/studio/jobs', requireQizaSession, async (req: Request, res: Respo
 
     return res.status(upstream.status).json({
       ...parsed,
-      balanceAfter: deduction.balanceAfter
+      balanceAfter: deduction.balanceAfter,
+      isUnlimited
     });
   } catch (err: any) {
     const refund = await refundLedgerOnce({
@@ -2504,7 +2625,8 @@ app.post('/api/studio/videos/merge', requireQizaSession, async (req: Request, re
     userId: student.user_id,
     initialCredits: student.credits,
     cost: mergeCost,
-    idempotencyKey
+    idempotencyKey,
+    isUnlimited: hasUnlimitedCredits(student)
   });
   if (!deduction.ok) {
     const sanitized = sanitizeStudioError({

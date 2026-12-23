@@ -32,6 +32,7 @@ import { WizardProgress, WizardStep } from './wizard/WizardProgress';
 
 interface AnimationWizardProps {
   studentCredits?: number;
+  isUnlimitedCredits?: boolean;
   onCreditsChange?: (nextBalance: number) => void;
   activeProjectId?: string;
   activeProjectTitle: string;
@@ -48,6 +49,7 @@ interface AnimationWizardProps {
 
 export const AnimationWizard: React.FC<AnimationWizardProps> = ({
   studentCredits,
+  isUnlimitedCredits = false,
   onCreditsChange,
   activeProjectId,
   activeProjectTitle,
@@ -185,6 +187,7 @@ export const AnimationWizard: React.FC<AnimationWizardProps> = ({
           storyDna={resolvedStoryDna || resolveStoryDnaForGeneration(storyDna, recentStoryDna, noMusic)}
           onRerollStoryDna={handleRerollStoryDna}
           studentCredits={studentCredits}
+          isUnlimitedCredits={isUnlimitedCredits}
           onCreditsChange={onCreditsChange}
           duration={duration}
           aspectRatio={aspectRatio}

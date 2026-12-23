@@ -7,6 +7,7 @@
 
 import React from 'react';
 import { Clapperboard, Coins, FolderHeart, LogOut, Sparkles } from 'lucide-react';
+import { formatStudentBalance } from '../config/credits';
 import { QizaStudent } from '../types';
 
 interface NavbarProps {
@@ -75,10 +76,10 @@ export const Navbar: React.FC<NavbarProps> = ({
 
             <div
               className="flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 text-xs font-extrabold whitespace-nowrap tabular-nums"
-              title="Saldo Kredit Belajar"
+              title={student.isUnlimited ? 'Akses Unlimited' : 'Saldo Kredit Belajar'}
             >
               <Coins className="w-3.5 h-3.5 text-amber-500 shrink-0" />
-              <span>{student.credits} Kredit</span>
+              <span>{formatStudentBalance(student.credits, student.isUnlimited)}</span>
             </div>
 
             <button

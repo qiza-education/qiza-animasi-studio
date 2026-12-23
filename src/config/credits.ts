@@ -33,3 +33,10 @@ export function getEpisodeEstimatedCredits(
 export function formatCreditBadge(cost: number): string {
   return `${cost} Kredit`;
 }
+
+export function formatStudentBalance(balance: number, isUnlimited?: boolean): string {
+  if (isUnlimited) {
+    return 'Unlimited';
+  }
+  return `${balance} Kredit`;
+}

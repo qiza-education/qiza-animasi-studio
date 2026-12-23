@@ -33,6 +33,7 @@ import {
 import {
   CREDIT_COSTS,
   formatCreditBadge,
+  formatStudentBalance,
   getRenderVideoCreditCost
 } from '../../config/credits';
 import {
@@ -80,6 +81,7 @@ interface Step5DirectorRenderProps {
   storyDna?: StoryDna;
   onRerollStoryDna?: () => StoryDna;
   studentCredits?: number;
+  isUnlimitedCredits?: boolean;
   onCreditsChange?: (nextBalance: number) => void;
   duration: VideoDuration;
   aspectRatio: VideoAspectRatio;
@@ -115,6 +117,7 @@ export const Step5DirectorRender: React.FC<Step5DirectorRenderProps> = ({
   storyDna,
   onRerollStoryDna,
   studentCredits,
+  isUnlimitedCredits = false,
   onCreditsChange,
   duration,
   aspectRatio,
@@ -141,6 +144,7 @@ export const Step5DirectorRender: React.FC<Step5DirectorRenderProps> = ({
         storyDna={storyDna}
         onRerollStoryDna={onRerollStoryDna}
         studentCredits={studentCredits}
+        isUnlimitedCredits={isUnlimitedCredits}
         onCreditsChange={onCreditsChange}
         duration={duration}
         aspectRatio={aspectRatio}
@@ -512,7 +516,7 @@ export const Step5DirectorRender: React.FC<Step5DirectorRenderProps> = ({
 
   const renderCreditCost = getRenderVideoCreditCost(duration);
   const hasInsufficientCredits =
-    typeof studentCredits === 'number' && studentCredits < renderCreditCost;
+    !isUnlimitedCredits && typeof studentCredits === 'number' && studentCredits < renderCreditCost;
   const isRenderingActive =
     job !== null && (job.status === 'queued' || job.status === 'processing');
 
@@ -845,7 +849,7 @@ export const Step5DirectorRender: React.FC<Step5DirectorRenderProps> = ({
                   </div>
                 )}
 
-                {typeof studentCredits === 'number' && (
+                {(typeof studentCredits === 'number' || isUnlimitedCredits) && (
                   <div
                     className={`p-3.5 rounded-2xl border text-xs font-bold flex flex-wrap items-center justify-between gap-2 ${
                       hasInsufficientCredits
@@ -856,11 +860,16 @@ export const Step5DirectorRender: React.FC<Step5DirectorRenderProps> = ({
                     <span className="flex items-center gap-1.5">
                       <Coins className="w-4 h-4 text-amber-500 shrink-0" />
                       <span>
-                        Saldo Kamu: <strong className="tabular-nums">{studentCredits} Kredit</strong>
+                        Saldo Kamu:{' '}
+                        <strong className="tabular-nums">
+                          {formatStudentBalance(studentCredits ?? 0, isUnlimitedCredits)}
+                        </strong>
                       </span>
                     </span>
                     <span className="tabular-nums">
-                      {hasInsufficientCredits
+                      {isUnlimitedCredits
+                        ? 'Mode Unlimited · Bebas Render'
+                        : hasInsufficientCredits
                         ? `Token belum cukup (butuh ${renderCreditCost} Kredit)`
                         : `Biaya Render: ${formatCreditBadge(renderCreditCost)}`}
                     </span>

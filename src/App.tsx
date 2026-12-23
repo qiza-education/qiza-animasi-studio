@@ -148,8 +148,16 @@ export default function App() {
       return [saved, ...filtered];
     });
     void fetchCreditBalance()
-      .then(({ balance }) => {
-        setStudent((prev) => (prev ? { ...prev, credits: balance } : prev));
+      .then(({ balance, isUnlimited }) => {
+        setStudent((prev) =>
+          prev
+            ? {
+                ...prev,
+                credits: balance,
+                isUnlimited: typeof isUnlimited === 'boolean' ? isUnlimited : prev.isUnlimited
+              }
+            : prev
+        );
       })
       .catch(() => {});
   };
@@ -221,6 +229,7 @@ export default function App() {
           <AnimationWizard
             key={wizardResetKey}
             studentCredits={student.credits}
+            isUnlimitedCredits={Boolean(student.isUnlimited)}
             onCreditsChange={(nextBalance) =>
               setStudent((prev) => (prev ? { ...prev, credits: nextBalance } : prev))
             }
