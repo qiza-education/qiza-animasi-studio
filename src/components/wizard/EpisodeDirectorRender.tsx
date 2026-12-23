@@ -70,6 +70,7 @@ interface EpisodeDirectorRenderProps {
   noMusic?: boolean;
   mood: string;
   storyDna?: StoryDna;
+  onRerollStoryDna?: () => StoryDna;
   duration: VideoDuration;
   aspectRatio: VideoAspectRatio;
   episodeSceneCount: EpisodeSceneCount;
@@ -90,6 +91,10 @@ interface EpisodeSceneItem {
   sceneNumber: number;
   actLabel: string;
   shotType?: string;
+  isContinuousFraming?: boolean;
+  pacing?: string;
+  camera_shot?: string;
+  emotion_shift?: string;
   storyboard: Storyboard;
   recommendedModel: string;
   compiledPrompt: string;
@@ -118,6 +123,7 @@ export const EpisodeDirectorRender: React.FC<EpisodeDirectorRenderProps> = ({
   noMusic = false,
   mood,
   storyDna,
+  onRerollStoryDna,
   duration,
   aspectRatio,
   episodeSceneCount,
@@ -183,7 +189,7 @@ export const EpisodeDirectorRender: React.FC<EpisodeDirectorRenderProps> = ({
     };
   }, []);
 
-  const runEnhanceEpisode = async () => {
+  const runEnhanceEpisode = async (useReroll = false) => {
     setIsEnhancing(true);
     setEnhanceError('');
     setSafetyBlockedReason('');
@@ -197,6 +203,8 @@ export const EpisodeDirectorRender: React.FC<EpisodeDirectorRenderProps> = ({
     setSaveError('');
     cleanupAllBlobUrls();
 
+    const activeDna = useReroll && onRerollStoryDna ? onRerollStoryDna() : storyDna;
+
     try {
       const data = await enhanceEpisodeStoryboard({
         idea: idea.trim(),
@@ -209,7 +217,7 @@ export const EpisodeDirectorRender: React.FC<EpisodeDirectorRenderProps> = ({
         previousCharacterBible,
         facelessCharacter,
         noMusic,
-        story_dna: storyDna
+        story_dna: activeDna
       });
 
       if (unmountedRef.current) return;
@@ -237,6 +245,10 @@ export const EpisodeDirectorRender: React.FC<EpisodeDirectorRenderProps> = ({
           sceneNumber: sc.sceneNumber,
           actLabel: sc.actLabel,
           shotType: sc.shotType,
+          isContinuousFraming: Boolean(sc.isContinuousFraming),
+          pacing: sc.pacing || sc.storyboard?.pacing,
+          camera_shot: sc.camera_shot || sc.storyboard?.camera_shot,
+          emotion_shift: sc.emotion_shift || sc.storyboard?.emotion_shift,
           storyboard: sc.storyboard,
           recommendedModel: (
             sc.recommendedModel || `veo-3.1-lite-8s-${aspectRatio}`
@@ -403,8 +415,12 @@ export const EpisodeDirectorRender: React.FC<EpisodeDirectorRenderProps> = ({
 
         const anchorSceneVideoUrl =
           i > 0 ? workingScenes[0]?.videoPath || undefined : undefined;
+        // Only pass previousSceneVideoUrl when the scene explicitly marks continuous framing;
+        // otherwise a new camera_shot/action_beat should NOT lock to the previous last frame.
         const previousSceneVideoUrl =
-          i > 0 ? workingScenes[i - 1]?.videoPath || undefined : undefined;
+          i > 0 && current.isContinuousFraming
+            ? workingScenes[i - 1]?.videoPath || undefined
+            : undefined;
 
         let createdJob;
         try {
@@ -624,7 +640,7 @@ export const EpisodeDirectorRender: React.FC<EpisodeDirectorRenderProps> = ({
             </button>
             <button
               type="button"
-              onClick={runEnhanceEpisode}
+              onClick={() => runEnhanceEpisode(true)}
               className="min-h-[44px] py-2.5 px-5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-extrabold flex items-center gap-1.5 cursor-pointer"
             >
               <RefreshCw className="w-4 h-4" />
@@ -851,7 +867,7 @@ export const EpisodeDirectorRender: React.FC<EpisodeDirectorRenderProps> = ({
                   </div>
                   <button
                     type="button"
-                    onClick={runEnhanceEpisode}
+                    onClick={() => runEnhanceEpisode(true)}
                     className="py-2 px-3 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer shrink-0"
                   >
                     <Wand2 className="w-3.5 h-3.5 text-indigo-600" />
@@ -1048,8 +1064,22 @@ export const EpisodeDirectorRender: React.FC<EpisodeDirectorRenderProps> = ({
                       </p>
                       <p className="text-slate-700 leading-relaxed">
                         <strong className="text-indigo-800">Kamera:</strong>{' '}
-                        {sc.storyboard.camera || sc.shotType || '-'}
+                        {sc.camera_shot || sc.storyboard.camera || sc.shotType || '-'}
                       </p>
+                      {(sc.pacing || sc.emotion_shift || sc.storyboard.pacing || sc.storyboard.emotion_shift) && (
+                        <div className="flex flex-wrap gap-1.5">
+                          {(sc.pacing || sc.storyboard.pacing) && (
+                            <span className="px-2 py-0.5 rounded-md bg-white text-indigo-800 border border-indigo-200 text-[10px] font-bold">
+                              Pacing: {sc.pacing || sc.storyboard.pacing}
+                            </span>
+                          )}
+                          {(sc.emotion_shift || sc.storyboard.emotion_shift) && (
+                            <span className="px-2 py-0.5 rounded-md bg-white text-slate-700 border border-slate-200 text-[10px] font-bold">
+                              {sc.emotion_shift || sc.storyboard.emotion_shift}
+                            </span>
+                          )}
+                        </div>
+                      )}
                       <p className="text-slate-800 font-semibold leading-relaxed">
                         <strong className="text-amber-800">Aksi Adegan:</strong>{' '}
                         {sc.storyboard.action || sc.storyboard.title || 'Aksi adegan'}

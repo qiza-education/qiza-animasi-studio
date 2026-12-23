@@ -148,6 +148,7 @@ export interface EpisodeStoryboardScene {
   scene_number?: number;
   actLabel: string;
   shotType?: string;
+  isContinuousFraming?: boolean;
   pacing?: string;
   camera_shot?: string;
   action_beat?: string;
@@ -167,6 +168,7 @@ export interface EnhanceEpisodeResponse {
   story_dna?: StoryDna;
   episodeSeed?: number;
   characterVisualDna?: string;
+  propContinuity?: string;
   worldVisualDna?: string;
   voiceAcousticSignature?: string;
   voiceSpeechMode?: 'on_screen_lip_sync' | 'off_screen_narration' | 'instrumental';

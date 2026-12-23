@@ -90,6 +90,14 @@ export const AnimationWizard: React.FC<AnimationWizardProps> = ({
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
+  const handleRerollStoryDna = (): StoryDna => {
+    const history = loadRecentStoryDnaHistory();
+    const nextResolved = resolveStoryDnaForGeneration(storyDna, history, noMusic);
+    setResolvedStoryDna(nextResolved);
+    setRecentStoryDna(saveResolvedStoryDnaToHistory(nextResolved));
+    return nextResolved;
+  };
+
   const handleContinue = (nextBible: CharacterBible) => {
     onContinueNextScene(nextBible);
     setIdea('');
@@ -171,6 +179,7 @@ export const AnimationWizard: React.FC<AnimationWizardProps> = ({
           noMusic={noMusic}
           mood={GENRE_MOOD_LABELS[(resolvedStoryDna || storyDna).genre_mood]}
           storyDna={resolvedStoryDna || resolveStoryDnaForGeneration(storyDna, recentStoryDna, noMusic)}
+          onRerollStoryDna={handleRerollStoryDna}
           duration={duration}
           aspectRatio={aspectRatio}
           sceneNumber={sceneNumber}

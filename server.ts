@@ -561,8 +561,11 @@ interface VoiceAcousticProfile {
 const FACELESS_CHARACTER_DIRECTIVE =
   'Islamic faceless character design, smooth blank face with zero eyes, no eyebrows, no nose, no mouth; emotion via body posture and gestures';
 
+const NORMAL_FACE_DIRECTIVE =
+  'normal expressive faces with eyes, nose, and mouth on all characters; no blank heads';
+
 const NO_MUSIC_DIRECTIVE =
-  'AUDIO RULE: Dry close-mic spoken voiceover and subtle natural foley SFX only (footsteps, wind, water, birds, cloth rustle). Zero background music, zero musical score, zero instruments, zero singing/humming/whistling, zero chimes or rhythmic beats; clean silence between spoken lines.';
+  'AUDIO RULE: No music, no jingle, no musical sting, no melody; ambient Foley only, clean silence between lines.';
 
 const VOICE_LOCK_DIRECTIVE =
   'same speaker voice, age, gender, pitch, close-mic timbre across all scenes';
@@ -616,14 +619,45 @@ function stripFacialFeatureTerms(input: string): string {
 function stripMusicTerms(text: string): string {
   return String(text || '')
     .replace(
-      /\b(background\s+music|musical\s+score|bgm|music|musical|soundtrack|score|orchestra|orchestral|melody|melodic|song|songs|singing|jingle|lullaby|nasheed|humming|whistling|chime|chimes|bell|bells|piano|guitar|ukulele|violin|strings|flute|harp|drums|drumbeat|percussion|beat|beats|rhythm|rhythmic|synth|synthesizer|instrumental|upbeat|tune|tunes|acoustic)\b/gi,
+      /\b(absolute\s+absence\s+of\s+background\s+music|absolute\s+absence\s+of\s+music|absolutely\s+no\s+background\s+music|absolutely\s+no\s+music|zero\s+background\s+music|zero\s+music|no\s+background\s+music|no\s+bgm|no\s+music|background\s+music|musical\s+score|drum\s+beats?|music\s+beats?|background\s+beats?|rhythmic\s+beats?|bgm|music|musical|soundtrack|score|orchestra|orchestral|melody|melodic|song|songs|singing|jingle|lullaby|nasheed|humming|whistling|chime|chimes|bell|bells|piano|guitar|ukulele|violin|strings|flute|harp|drums|drumbeat|percussion|rhythm|rhythmic|synth|synthesizer|instrumental|upbeat|tune|tunes|acoustic)\b/gi,
       ''
     )
-    .replace(/\b(and|with|plus|or)\s*(?=[,.;:!?]|$)/gi, '')
+    .replace(/\b(absolute\s+absence\s+of|absolutely\s+no|and|with|plus|or)\s*(?=[,.;:!?]|$)/gi, '')
     .replace(/\s*,\s*,+/g, ',')
     .replace(/\s+([,.;:!?])/g, '$1')
     .replace(/\s+/g, ' ')
     .replace(/^[\s,.;:]+|[\s,.;:]+$/g, '')
+    .trim();
+}
+
+const ANTI_CLICHE_PROMPT_RULES = [
+  'ANCHORING: Extract >= 1 concrete object, quirk, location, or problem directly from the user input as the core conflict; never replace it with a generic mission or adventure.',
+  'PHRASE BLACKLIST: Never use "Yay!", "Yey!", "Ayo berpetualang!", "Seru banget!", "Kita berhasil!", "Wah keren!", "Halo teman-teman!", "Mari kita...", or direct-to-camera greetings (unless story_arc is pov_monolog).',
+  'VISUAL BLACKLIST: Forbid characters gathering center-frame to jump, clap, wave, or smile together at the camera.',
+  'CONSECUTIVE SCENE CONSTRAINT: Every two adjacent scenes MUST have a different camera_shot AND a different pacing.'
+].join(' ');
+
+function sanitizeBlacklistedPhrases(text: string, allowPovGreeting = false): string {
+  let out = String(text || '');
+  const patterns = [
+    /\byay!*/gi,
+    /\byey!*/gi,
+    /\bayo\s+berpetualang!*/gi,
+    /\bseru\s+banget!*/gi,
+    /\bkita\s+berhasil!*/gi,
+    /\bwah\s+keren!*/gi,
+    /\bmari\s+kita\b[^.!?\n]*/gi
+  ];
+  if (!allowPovGreeting) {
+    patterns.push(/\bhalo\s+teman-?teman!*/gi);
+  }
+  for (const rx of patterns) {
+    out = out.replace(rx, '');
+  }
+  return out
+    .replace(/\s+([,.;:!?])/g, '$1')
+    .replace(/\s+/g, ' ')
+    .replace(/^[\s,.;:!-]+|[\s,.;:-]+$/g, '')
     .trim();
 }
 
@@ -819,17 +853,40 @@ const GENRE_STYLE_NOTES: Record<ConcreteGenreMood, { pacing: string; lighting: s
   }
 };
 
-function resolveMusicCue(musicDirection: ConcreteMusicDirection, noMusic: boolean): string {
+function resolveMusicCue(
+  musicDirection: ConcreteMusicDirection,
+  noMusic: boolean,
+  sceneIndex = 0,
+  totalScenes = 1
+): string {
   if (noMusic || musicDirection === 'none_ambient') return 'none';
+  const isFirst = sceneIndex === 0;
+  const isLast = sceneIndex >= totalScenes - 1;
   switch (musicDirection) {
     case 'minimal_tension':
-      return 'low sparse ambient pulse for subtle tension';
+      return isFirst
+        ? 'low ambient drone under silence'
+        : isLast
+        ? 'abrupt silence cut after tension peak'
+        : 'subtle pulsing bass tick';
     case 'dry_comedy_hits':
-      return 'sparse dry pizzicato accent only on comedic beat';
+      return isFirst
+        ? 'none (dry silence before comedic mishap)'
+        : isLast
+        ? 'single crisp woodblock sting on punchline'
+        : 'sparse dry pizzicato accent on reaction beat';
     case 'cozy_acoustic':
-      return 'soft minimal acoustic guitar warmth';
+      return isFirst
+        ? 'soft acoustic guitar harmonic intro'
+        : isLast
+        ? 'warm resolving acoustic chord fade'
+        : 'gentle fingerpicked acoustic motif';
     case 'dynamic_switch':
-      return 'minimal underscore that drops to silence before the reveal';
+      return isFirst
+        ? 'light rhythmic underscore'
+        : isLast
+        ? 'hard drop to clean silence before final beat'
+        : 'tempo shift into focused percussion pulse';
   }
 }
 
@@ -872,9 +929,10 @@ function buildWorldVisualDna(
   genreMood: ConcreteGenreMood
 ): string {
   const cleaned = cleanProseFragment(rawWorldSetting);
-  if (cleaned.length >= 20) return cleaned;
+  if (cleaned.length >= 20) return enforceMaxPromptLength(cleaned, 180);
   const lighting = GENRE_STYLE_NOTES[genreMood]?.lighting || 'grounded natural daylight';
-  return `a grounded, believable setting inspired by "${cleanProseFragment(fallbackIdea)}" with consistent architecture, props, and ${lighting}`;
+  const shortIdea = cleanProseFragment(fallbackIdea).slice(0, 90);
+  return `a grounded setting inspired by "${shortIdea}" with consistent props and ${lighting}`;
 }
 
 interface BuildCinematicVeoPromptParams {
@@ -888,6 +946,7 @@ interface BuildCinematicVeoPromptParams {
   facelessCharacter?: boolean;
   noMusic?: boolean;
   characterVisualLock: string;
+  propContinuityLock?: string;
   worldVisualLock: string;
   cameraFraming: string;
   actionDescription: string;
@@ -895,6 +954,7 @@ interface BuildCinematicVeoPromptParams {
   dialogue?: string;
   sfxAndMusic?: string;
   musicCue?: string;
+  sceneNumber?: number;
 }
 
 function buildCinematicVeoPrompt(params: BuildCinematicVeoPromptParams): string {
@@ -951,15 +1011,34 @@ function buildCinematicVeoPrompt(params: BuildCinematicVeoPromptParams): string 
       : '';
 
   const opener = `A ${aspectText} ${camera.charAt(0).toLowerCase() + camera.slice(1)} captures ${charDna} in ${worldDna}.`;
+  const propClause = params.propContinuityLock
+    ? `Prop continuity: ${cleanProseFragment(params.propContinuityLock)}.`
+    : '';
   const styleSentence = `Style: ${styleProfile}.`;
 
   let audioSentence = effectiveNoMusic
     ? `Natural SFX: ${cleanedSfx}. ${NO_MUSIC_DIRECTIVE}`
     : `SFX: ${cleanedSfx}.${musicCue}`;
 
-  if (!isSilentMode && cleanedDialogue) {
+  if (isSilentMode) {
+    audioSentence = effectiveNoMusic
+      ? `No dialogue, no narration, no talking. Pure diegetic foley: ${cleanedSfx}. ${NO_MUSIC_DIRECTIVE}`
+      : `No dialogue, no narration, no talking. Pure diegetic foley: ${cleanedSfx}.${musicCue}`;
+  } else if (cleanedDialogue) {
     if (params.facelessCharacter) {
-      audioSentence = `Close-mic voiceover (zero mouth movement) in ${voiceSignature}: "${cleanedDialogue}". Natural SFX: ${cleanedSfx}.${
+      const charVoiceSig =
+        params.storyDna.audio_mode === 'dialog_karakter' && voiceProfile.speechMode === 'off_screen_narration'
+          ? VOICE_ACOUSTIC_PROFILES.anak_ceria.signature
+          : voiceSignature;
+      audioSentence = `Close-mic voiceover (zero mouth movement) in ${charVoiceSig}: "${cleanedDialogue}". Natural SFX: ${cleanedSfx}.${
+        effectiveNoMusic ? ` ${NO_MUSIC_DIRECTIVE}` : musicCue
+      }`;
+    } else if (params.storyDna.audio_mode === 'dialog_karakter') {
+      const charVoiceSig =
+        voiceProfile.speechMode === 'off_screen_narration'
+          ? VOICE_ACOUSTIC_PROFILES.anak_ceria.signature
+          : voiceSignature;
+      audioSentence = `On-screen character dialogue with natural lip-sync in ${charVoiceSig}: "${cleanedDialogue}". Natural SFX: ${cleanedSfx}.${
         effectiveNoMusic ? ` ${NO_MUSIC_DIRECTIVE}` : musicCue
       }`;
     } else if (
@@ -967,34 +1046,35 @@ function buildCinematicVeoPrompt(params: BuildCinematicVeoPromptParams): string 
       params.storyDna.audio_mode === 'narator_dramatis' ||
       voiceProfile.speechMode === 'off_screen_narration'
     ) {
+      const pacingHint =
+        params.sceneNumber && params.sceneNumber % 2 === 0
+          ? 'entering after a brief visual beat'
+          : 'timed naturally with the action';
       const narrationTone =
         params.storyDna.audio_mode === 'narator_datar'
-          ? 'dry deadpan Indonesian narrator voice'
+          ? `dry deadpan Indonesian narrator voice (${pacingHint})`
           : params.storyDna.audio_mode === 'narator_dramatis'
-          ? 'dramatic cinematic Indonesian narrator voice'
-          : voiceSignature;
+          ? `dramatic cinematic Indonesian narrator voice (${pacingHint})`
+          : `${voiceSignature} (${pacingHint})`;
       audioSentence = `Off-screen narration in ${narrationTone}: "${cleanedDialogue}". Natural SFX: ${cleanedSfx}.${
         effectiveNoMusic ? ` ${NO_MUSIC_DIRECTIVE}` : musicCue
       }`;
     } else {
-      audioSentence = `On-screen voice with lip-sync in ${voiceSignature}: "${cleanedDialogue}". Natural SFX: ${cleanedSfx}.${
+      audioSentence = `On-screen character dialogue with natural lip-sync in ${voiceSignature}: "${cleanedDialogue}". Natural SFX: ${cleanedSfx}.${
         effectiveNoMusic ? ` ${NO_MUSIC_DIRECTIVE}` : musicCue
       }`;
     }
-  } else if (isSilentMode) {
-    audioSentence = effectiveNoMusic
-      ? `Zero spoken dialogue; pure diegetic foley: ${cleanedSfx}. ${NO_MUSIC_DIRECTIVE}`
-      : `Zero spoken dialogue; pure diegetic foley: ${cleanedSfx}.${musicCue}`;
   }
 
   const qualityAnchor = params.facelessCharacter
     ? 'Smooth 24fps, consistent proportions, blank faceless head throughout.'
-    : 'Smooth 24fps, consistent proportions, clean silhouette.';
+    : `Smooth 24fps, consistent proportions, ${NORMAL_FACE_DIRECTIVE}.`;
 
   const motionSentence = bridge ? `${bridge} ${action}` : action;
   const normalizedMotion = motionSentence.endsWith('.') ? motionSentence : `${motionSentence}.`;
 
-  const fullPrompt = [opener, normalizedMotion, styleSentence, audioSentence, qualityAnchor]
+  const fullPrompt = [opener, propClause, normalizedMotion, styleSentence, audioSentence, qualityAnchor]
+    .filter(Boolean)
     .join(' ')
     .replace(/\s+/g, ' ')
     .trim();
@@ -1003,18 +1083,28 @@ function buildCinematicVeoPrompt(params: BuildCinematicVeoPromptParams): string 
     return fullPrompt;
   }
 
-  const coreFixedLength = opener.length + audioSentence.length + qualityAnchor.length + 12;
-  const remainingForMiddle = Math.max(80, MAX_PROMPT_CHARS - coreFixedLength);
-  const trimmedMotion = enforceMaxPromptLength(normalizedMotion, Math.floor(remainingForMiddle * 0.55));
-  const trimmedStyle = enforceMaxPromptLength(styleSentence, Math.floor(remainingForMiddle * 0.45));
-
-  return enforceMaxPromptLength(
-    [opener, trimmedMotion, trimmedStyle, audioSentence, qualityAnchor]
+  // Trim descriptive middle text (motion + style) first so opener, audioSentence (AUDIO RULE), and qualityAnchor are never cut off
+  const protectedHead = [opener, propClause].filter(Boolean).join(' ');
+  const protectedTail = `${audioSentence} ${qualityAnchor}`;
+  const budgetForMiddle = MAX_PROMPT_CHARS - protectedHead.length - protectedTail.length - 4;
+  if (budgetForMiddle >= 60) {
+    const trimmedMotion = enforceMaxPromptLength(normalizedMotion, Math.floor(budgetForMiddle * 0.6));
+    const trimmedStyle = enforceMaxPromptLength(styleSentence, Math.floor(budgetForMiddle * 0.4));
+    const assembled = [protectedHead, trimmedMotion, trimmedStyle, protectedTail]
       .join(' ')
       .replace(/\s+/g, ' ')
-      .trim(),
-    MAX_PROMPT_CHARS
-  );
+      .trim();
+    if (assembled.length <= MAX_PROMPT_CHARS) {
+      return assembled;
+    }
+  }
+
+  const minimalMotion = enforceMaxPromptLength(normalizedMotion, Math.max(40, MAX_PROMPT_CHARS - protectedHead.length - protectedTail.length - 4));
+  return [protectedHead, minimalMotion, protectedTail]
+    .join(' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, MAX_PROMPT_CHARS);
 }
 
 app.post('/api/studio/prompts/enhance', requireQizaSession, async (req: Request, res: Response) => {
@@ -1035,14 +1125,12 @@ app.post('/api/studio/prompts/enhance', requireQizaSession, async (req: Request,
   const fallbackModel = `veo-3.1-lite-8s-${aspectRatio}`;
 
   const rawIdea = String(body.idea || '').trim();
-  const noMusicRule = effectiveNoMusic
-    ? ' Strictly no background music, BGM, melody, or instrument cues; output only spoken dialogue/narration and concrete natural foley/ambience.'
-    : '';
-  const dnaGuide = `Tone: ${storyDna.audience_tone} (grounded, witty, never childish/corny). Genre: ${storyDna.genre_mood}. Story arc: ${storyDna.story_arc}. Audio mode: ${storyDna.audio_mode}.`;
+  const noMusicRule = effectiveNoMusic ? ' No BGM/music, Foley only.' : '';
+  const dnaGuide = `Tone:${storyDna.audience_tone}, Genre:${storyDna.genre_mood}, Arc:${storyDna.story_arc}, Audio:${storyDna.audio_mode}. Concrete object/problem from idea, no greetings/cliches.${noMusicRule}`;
   const singleShotGuide =
     mode === 'single' && rawIdea
-      ? `${rawIdea} — ${dnaGuide} Focus on one self-contained 8-second shot with specific physical action anchored in the idea without greetings.${noMusicRule}`
-      : rawIdea;
+      ? enforceMaxPromptLength(`${rawIdea} — ${dnaGuide}`, 950)
+      : enforceMaxPromptLength(rawIdea, 950);
 
   try {
     const upstream = await fetch(`${KEEPS_API_URL}/api/v1/prompts/enhance`, {
@@ -1096,22 +1184,29 @@ app.post('/api/studio/prompts/enhance', requireQizaSession, async (req: Request,
     const rawActionDesc =
       cleanProseFragment(sb.action_beat || sb.action) ||
       `The subject performs a concrete physical action anchored in "${cleanProseFragment(rawIdea)}" without greetings.`;
-    const actionDesc = effectiveNoMusic ? stripMusicTerms(rawActionDesc) : rawActionDesc;
+    const sanitizedAction = sanitizeBlacklistedPhrases(
+      rawActionDesc,
+      storyDna.story_arc === 'pov_monolog'
+    );
+    const actionDesc = effectiveNoMusic ? stripMusicTerms(sanitizedAction) : sanitizedAction;
     const sbAudio = sb.audio && typeof sb.audio === 'object' ? (sb.audio as Record<string, any>) : {};
     const isSilent =
       storyDna.audio_mode === 'silent_foley' || storyDna.story_arc === 'silent_visual';
     const dialogueText = isSilent
       ? ''
-      : trimDialogueForDuration(
-          cleanProseFragment(sb.dialogue_or_vo ?? sbAudio.dialogue),
-          duration
+      : sanitizeBlacklistedPhrases(
+          trimDialogueForDuration(
+            cleanProseFragment(sb.dialogue_or_vo ?? sbAudio.dialogue),
+            duration
+          ),
+          storyDna.story_arc === 'pov_monolog'
         );
     const genreNotes = GENRE_STYLE_NOTES[storyDna.genre_mood];
     const rawSfxText = cleanProseFragment(sb.sfx_ambience || sbAudio.sfx_and_music);
     const sfxText = effectiveNoMusic
       ? stripMusicTerms(rawSfxText) || genreNotes.sfx
       : rawSfxText || genreNotes.sfx;
-    const musicCue = resolveMusicCue(storyDna.music_direction, effectiveNoMusic);
+    const musicCue = resolveMusicCue(storyDna.music_direction, effectiveNoMusic, 0, 1);
 
     const compiledVeoPrompt = buildCinematicVeoPrompt({
       mode,
@@ -1201,223 +1296,248 @@ app.post('/api/studio/episodes/storyboard', requireQizaSession, async (req: Requ
   const effectiveNoMusic = noMusic || storyDna.music_direction === 'none_ambient';
   const mood = String(req.body?.mood || storyDna.genre_mood);
   const recommendedModel = `veo-3.1-lite-8s-${aspectRatio}`;
-
-  let baseSb: Record<string, any> = {};
-  let runningBible: unknown = req.body?.previousCharacterBible ?? null;
-
-  try {
-    const episodeDnaGuide = `Tone: ${storyDna.audience_tone} (grounded, witty, never childish/corny). Genre: ${storyDna.genre_mood}. Story arc: ${storyDna.story_arc}. Audio mode: ${storyDna.audio_mode}.`;
-    const episodeEnhanceIdea = effectiveNoMusic
-      ? `${rawIdea} — ${episodeDnaGuide} Strictly no background music, BGM, melody, or instrument cues; output only spoken dialogue/narration and concrete natural foley/ambience.`
-      : `${rawIdea} — ${episodeDnaGuide}`;
-    const upstream = await fetch(`${KEEPS_API_URL}/api/v1/prompts/enhance`, {
-      method: 'POST',
-      headers: buildKeepsHeaders({ 'Content-Type': 'application/json' }),
-      body: JSON.stringify({
-        idea: episodeEnhanceIdea,
-        style,
-        voice,
-        mood,
-        duration,
-        aspectRatio,
-        previousCharacterBible: runningBible
-      })
-    });
-
-    const text = await upstream.text();
-    let parsed: Record<string, any> = {};
-    try {
-      parsed = text ? JSON.parse(text) : {};
-    } catch {
-      parsed = {};
-    }
-
-    if (upstream.ok) {
-      baseSb = (parsed.storyboard && typeof parsed.storyboard === 'object'
-        ? parsed.storyboard
-        : parsed) as Record<string, any>;
-
-      if (baseSb.safety_passed === false) {
-        return res.json({
-          title: String(baseSb.title || 'Cerita Episode'),
-          safety_passed: false,
-          safety_reason:
-            baseSb.safety_reason ||
-            'Cerita ini mengandung bagian yang belum cocok untuk film animasi anak-anak.',
-          character_bible: runningBible,
-          world_setting: '',
-          recommendedModel,
-          production_mode: 'episode',
-          scenes: []
-        });
-      }
-
-      if (baseSb.character_bible !== undefined && baseSb.character_bible !== null) {
-        runningBible = baseSb.character_bible;
-      }
-    } else {
-      console.warn(
-        `[Episode Storyboard] keeps-api /api/v1/prompts/enhance returned HTTP ${upstream.status}; composing serialized storyboard locally.`
-      );
-    }
-  } catch (err: any) {
-    console.warn('[Episode Storyboard] Fallback local composition:', err?.message);
-  }
-
-  const episodeTitle =
-    typeof baseSb.title === 'string' && baseSb.title.trim()
-      ? baseSb.title.trim()
-      : 'Episode Animasi';
   const episodeSeed = Math.floor(100000 + Math.random() * 900000);
+  const isSilentEpisode =
+    storyDna.audio_mode === 'silent_foley' || storyDna.story_arc === 'silent_visual';
+
+  const CAMERA_PROGRESSION_HINTS: Record<number, string[]> = {
+    2: [
+      'wide establishing shot, static camera',
+      'low-angle reverse-angle close shot for the final turn'
+    ],
+    3: [
+      'wide establishing shot, static camera',
+      'over-the-shoulder medium tracking shot focusing on hands and prop reaction',
+      'low-angle close-up reveal shot'
+    ],
+    4: [
+      'wide establishing shot, static camera',
+      'extreme close-up reaction shot on character face and prop',
+      'over-the-shoulder medium tracking shot showing the mishap',
+      'low-angle wide-to-medium punchline shot'
+    ]
+  };
+
+  const PACING_BY_INDEX = [
+    GENRE_STYLE_NOTES[storyDna.genre_mood].pacing,
+    'snappy_cut',
+    'beat_drop',
+    'measured_hold'
+  ];
+
+  const ACT_LABELS_BY_COUNT: Record<2 | 3 | 4, string[]> = {
+    2: ['Pembuka', 'Penutup'],
+    3: ['Pembuka', 'Eskalasi', 'Resolusi'],
+    4: ['Pembuka', 'Reaksi & Masalah', 'Titik Balik', 'Penutup']
+  };
+
+  const cameraHints = CAMERA_PROGRESSION_HINTS[sceneCount];
+  const actLabels = ACT_LABELS_BY_COUNT[sceneCount];
+
+  let runningBible: unknown = req.body?.previousCharacterBible ?? null;
+  let episodeTitle = '';
+  let characterVisualDna = '';
+  let propContinuity = '';
+  let worldVisualDna = '';
+
   const rawVisualStyle = resolveStyleRenderProfile(style);
   const visualStyleNoFace = facelessCharacter
     ? stripFacialFeatureTerms(rawVisualStyle)
     : rawVisualStyle;
   const visualStyle = effectiveNoMusic ? stripMusicTerms(visualStyleNoFace) : visualStyleNoFace;
-  const characterVisualDna = buildCharacterVisualDna(runningBible, rawIdea, facelessCharacter);
-  const worldVisualDna = buildWorldVisualDna(baseSb.world_setting, rawIdea, storyDna.genre_mood);
   const voiceProfile = resolveVoiceAcousticProfile(voice);
-
   const genreNotes = GENRE_STYLE_NOTES[storyDna.genre_mood];
-  const baseAudio =
-    baseSb.audio && typeof baseSb.audio === 'object'
-      ? (baseSb.audio as Record<string, any>)
-      : {};
-  const rawSfxMusic = cleanProseFragment(baseAudio.sfx_and_music);
-  const sfxMusic = effectiveNoMusic
-    ? stripMusicTerms(rawSfxMusic) || genreNotes.sfx
-    : rawSfxMusic || genreNotes.sfx;
-  const musicCue = resolveMusicCue(storyDna.music_direction, effectiveNoMusic);
-  const isSilentEpisode =
-    storyDna.audio_mode === 'silent_foley' || storyDna.story_arc === 'silent_visual';
 
-  type EpisodeActSpec = {
-    actLabel: string;
-    shotType: string;
-    pacing: string;
-    camera: string;
-    emotionShift: string;
-    continuityBridge: string;
-    action: string;
-    dialogue: string;
-  };
+  const generatedScenes: any[] = [];
+  const priorActions: string[] = [];
+  const usedCameras = new Set<string>();
+  const usedPacings = new Set<string>();
 
-  const buildSerializedActs = (): EpisodeActSpec[] => {
-    const cleanIdea = cleanProseFragment(rawIdea);
-    const baseLine = cleanProseFragment(baseAudio.dialogue);
+  for (let i = 0; i < sceneCount; i++) {
+    const sceneNumber = i + 1;
+    const actLabel = actLabels[i] || `Adegan ${sceneNumber}`;
+    const suggestedCamera = cameraHints[i] || cameraHints[cameraHints.length - 1];
+    const suggestedPacing = PACING_BY_INDEX[i % PACING_BY_INDEX.length];
 
-    const arcAct1: Record<ConcreteStoryArc, EpisodeActSpec> = {
-      in_medias_res: {
-        actLabel: 'Konflik Langsung',
-        shotType: 'Medium Tracking Shot',
-        pacing: 'snappy_cut',
-        camera: 'medium tracking shot entering mid-action, zero slow intro',
-        emotionShift: 'focused -> startled',
-        continuityBridge: '',
-        action: `${characterVisualDna} is already mid-motion dealing with the central predicament of "${cleanIdea}", reacting immediately without any greeting.`,
-        dialogue: isSilentEpisode ? '' : trimDialogueForDuration(baseLine || 'Tunggu—kenapa malah begini?', duration)
-      },
-      fail_to_twist: {
-        actLabel: 'Usaha Awal',
-        shotType: 'Wide Establishing Shot',
-        pacing: genreNotes.pacing,
-        camera: 'wide establishing shot, static camera',
-        emotionShift: 'confident -> doubtful',
-        continuityBridge: '',
-        action: `${characterVisualDna} prepares a confident first attempt on "${cleanIdea}", unaware of a small flaw right in front of them.`,
-        dialogue: isSilentEpisode ? '' : trimDialogueForDuration(baseLine || 'Tenang, ini urusan gampang.', duration)
-      },
-      pov_monolog: {
-        actLabel: 'Sudut Pandang Langsung',
-        shotType: 'Close POV Shot',
-        pacing: 'deadpan_pause',
-        camera: 'eye-level close medium shot looking toward the action',
-        emotionShift: 'calm -> observant',
-        continuityBridge: '',
-        action: `${characterVisualDna} observes the situation in "${cleanIdea}" with dry focus, testing one small detail.`,
-        dialogue: isSilentEpisode ? '' : trimDialogueForDuration(baseLine || 'Oke, mari kita lihat apa yang sebenarnya terjadi di sini.', duration)
-      },
-      silent_visual: {
-        actLabel: 'Aksi Visual',
-        shotType: 'Wide Establishing Shot',
-        pacing: 'quiet_observation',
-        camera: 'wide static observational shot',
-        emotionShift: 'neutral -> curious',
-        continuityBridge: '',
-        action: `${characterVisualDna} interacts wordlessly with the key object in "${cleanIdea}", conveying intent purely through posture and timing.`,
-        dialogue: ''
-      },
-      twist_ending: {
-        actLabel: 'Situasi Normal',
-        shotType: 'Wide Establishing Shot',
-        pacing: 'slow_build',
-        camera: 'wide establishing shot with grounded framing',
-        emotionShift: 'relaxed -> focused',
-        continuityBridge: '',
-        action: `${characterVisualDna} carries out an ordinary routine tied to "${cleanIdea}" under deceptively normal conditions.`,
-        dialogue: isSilentEpisode ? '' : trimDialogueForDuration(baseLine || 'Semua tampak berjalan biasa saja.', duration)
+    const faceRule = facelessCharacter
+      ? 'Faceless Islamic style: blank face, zero eyes/nose/mouth.'
+      : 'Normal expressive faces on ALL characters (no blank/mannequin heads).';
+
+    const audioRule = isSilentEpisode
+      ? 'Audio: silent_foley (empty dialogue, diegetic Foley only).'
+      : storyDna.audio_mode === 'dialog_karakter'
+      ? 'Audio: dialog_karakter (fresh character lip-sync line in Indonesian).'
+      : `Audio: ${storyDna.audio_mode} (fresh narrator line in Indonesian).`;
+
+    const noMusicRule = effectiveNoMusic ? 'No BGM/music/melody; Foley only.' : '';
+    const lastActionSnippet =
+      priorActions.length > 0
+        ? `Prev: ${priorActions[priorActions.length - 1].slice(0, 120)}. Advance to NEW blocking/turn, never repeat prior verb.`
+        : 'Start mid-situation on concrete object/problem, no greetings.';
+
+    const progressionDirective = [
+      `Scene ${sceneNumber}/${sceneCount} (${actLabel}).`,
+      `DNA: ${storyDna.genre_mood}/${storyDna.story_arc}/${storyDna.audience_tone}.`,
+      `Cam: ${suggestedCamera}.`,
+      lastActionSnippet,
+      faceRule,
+      audioRule,
+      noMusicRule,
+      'No cliche greetings/waving/jumping at camera.'
+    ]
+      .filter(Boolean)
+      .join(' ');
+
+    // keeps-api requires idea <= 1000 chars
+    const scenePromptIdea = enforceMaxPromptLength(
+      `${rawIdea} | ${progressionDirective}`,
+      950
+    );
+
+    let upstreamRes: globalThis.Response;
+    let parsed: Record<string, any> = {};
+    try {
+      upstreamRes = await fetch(`${KEEPS_API_URL}/api/v1/prompts/enhance`, {
+        method: 'POST',
+        headers: buildKeepsHeaders({ 'Content-Type': 'application/json' }),
+        body: JSON.stringify({
+          idea: scenePromptIdea,
+          style,
+          voice,
+          mood,
+          duration,
+          aspectRatio,
+          previousCharacterBible: runningBible
+        })
+      });
+
+      const text = await upstreamRes.text();
+      try {
+        parsed = text ? JSON.parse(text) : {};
+      } catch {
+        parsed = {};
       }
-    };
+    } catch (err: any) {
+      const refId = `EP-${crypto.randomUUID().slice(0, 8).toUpperCase()}`;
+      console.error(`[Episode Storyboard] Upstream network error on scene ${sceneNumber} (${refId}):`, err?.message || err);
+      return res.status(502).json({
+        error: `Sutradara AI sedang tidak terjangkau saat menyusun Adegan ${sceneNumber}. Silakan coba lagi beberapa saat lagi. (Kode: ${refId})`,
+        code: 'EPISODE_STORYBOARD_FAILED',
+        refId
+      });
+    }
 
-    const opening = arcAct1[storyDna.story_arc];
+    if (!upstreamRes.ok) {
+      const refId = `EP-${crypto.randomUUID().slice(0, 8).toUpperCase()}`;
+      console.error(`[Episode Storyboard] keeps-api HTTP ${upstreamRes.status} on scene ${sceneNumber} (${refId}):`, parsed);
+      return res.status(upstreamRes.status >= 400 && upstreamRes.status < 600 ? upstreamRes.status : 502).json({
+        error: `Gagal menyusun naskah Adegan ${sceneNumber} dari Sutradara AI. Tidak ada kredit video yang terpakai—silakan coba lagi. (Kode: ${refId})`,
+        code: 'EPISODE_STORYBOARD_FAILED',
+        refId
+      });
+    }
 
-    const middleAdventure: EpisodeActSpec = {
-      actLabel: storyDna.story_arc === 'fail_to_twist' ? 'Gagal Tak Terduga' : 'Eskalasi',
-      shotType: 'Dynamic Medium Shot',
-      pacing: storyDna.story_arc === 'fail_to_twist' ? 'deadpan_pause' : genreNotes.pacing,
-      camera: 'dynamic eye-level medium tracking shot',
-      emotionShift: 'confident -> confused',
-      continuityBridge:
-        'Continuing seamlessly from the previous shot under the exact same lighting and environment,',
-      action:
-        storyDna.story_arc === 'fail_to_twist'
-          ? `${characterVisualDna} watches the initial plan backfire in "${cleanIdea}", freezing for a beat before spotting an unlikely detail.`
-          : `${characterVisualDna} encounters an unexpected complication in "${cleanIdea}" and adjusts movement in the same space.`,
-      dialogue: isSilentEpisode ? '' : trimDialogueForDuration('Sebentar, bukan ini yang direncanakan.', duration)
-    };
+    const sb = (parsed.storyboard && typeof parsed.storyboard === 'object'
+      ? parsed.storyboard
+      : parsed) as Record<string, any>;
 
-    const middleClimax: EpisodeActSpec = {
-      actLabel: 'Titik Balik',
-      shotType: 'Medium Close Shot',
-      pacing: 'beat_drop',
-      camera: 'medium close tracking shot tightening on the prop and hands',
-      emotionShift: 'confused -> determined',
-      continuityBridge:
-        'Following directly from the action of the previous shot without resetting the scene,',
-      action: `${characterVisualDna} improvises a sharp, unexpected move using what is already at hand in "${cleanIdea}".`,
-      dialogue: isSilentEpisode ? '' : trimDialogueForDuration('Aha, ternyata kuncinya ada di sini.', duration)
-    };
+    if (sb.safety_passed === false) {
+      return res.json({
+        title: String(sb.title || episodeTitle || 'Cerita Episode'),
+        safety_passed: false,
+        safety_reason:
+          sb.safety_reason ||
+          'Cerita ini mengandung bagian yang belum cocok untuk ditayangkan.',
+        character_bible: runningBible,
+        world_setting: '',
+        recommendedModel,
+        production_mode: 'episode',
+        scenes: []
+      });
+    }
 
-    const finale: EpisodeActSpec = {
-      actLabel: storyDna.story_arc === 'twist_ending' ? 'Twist Akhir' : 'Resolusi',
-      shotType: 'Hero / Closing Shot',
-      pacing: storyDna.story_arc === 'twist_ending' ? 'beat_drop' : 'measured_hold',
-      camera: 'warm medium close-up shot with gentle pull-back',
-      emotionShift: 'tense -> relieved_amused',
-      continuityBridge:
-        'Continuing smoothly from the previous moment in the exact same setting,',
-      action:
-        storyDna.story_arc === 'twist_ending'
-          ? `${characterVisualDna} triggers an unexpected final reveal in "${cleanIdea}" that reframes the entire situation in one clean beat.`
-          : `${characterVisualDna} lands the unexpected resolution to "${cleanIdea}" and settles into a grounded, satisfied reaction.`,
-      dialogue: isSilentEpisode
-        ? ''
-        : trimDialogueForDuration(
-            storyDna.story_arc === 'twist_ending'
-              ? 'Jadi dari tadi ternyata begitu?'
-              : 'Berhasil juga—meski bukan dengan cara yang kupikirkan.',
+    const rawSceneAction = cleanProseFragment(sb.action_beat || sb.action);
+    if (!rawSceneAction) {
+      const refId = `EP-${crypto.randomUUID().slice(0, 8).toUpperCase()}`;
+      console.error(`[Episode Storyboard] Empty action from LLM on scene ${sceneNumber} (${refId})`, sb);
+      return res.status(502).json({
+        error: `Sutradara AI tidak mengembalikan detail aksi untuk Adegan ${sceneNumber}. Silakan susun ulang naskah. (Kode: ${refId})`,
+        code: 'EPISODE_STORYBOARD_EMPTY',
+        refId
+      });
+    }
+
+    if (sb.character_bible !== undefined && sb.character_bible !== null) {
+      runningBible = sb.character_bible;
+    }
+
+    if (i === 0) {
+      episodeTitle =
+        typeof sb.title === 'string' && sb.title.trim()
+          ? sb.title.trim()
+          : 'Episode Animasi';
+      characterVisualDna = buildCharacterVisualDna(runningBible, rawIdea, facelessCharacter);
+      worldVisualDna = buildWorldVisualDna(sb.world_setting, rawIdea, storyDna.genre_mood);
+      propContinuity =
+        enforceMaxPromptLength(
+          cleanProseFragment(sb.prop_continuity) ||
+            'Consistent key props, outfit details, and facial features across every cut',
+          140
+        );
+    }
+
+    // Deduplicate camera_shot & pacing across consecutive scenes
+    let cameraShot = cleanProseFragment(sb.camera_shot || sb.camera) || suggestedCamera;
+    if (i > 0 && cameraShot.toLowerCase() === generatedScenes[i - 1].camera_shot.toLowerCase()) {
+      cameraShot =
+        cameraHints.find((c) => !usedCameras.has(c.toLowerCase())) ||
+        `${suggestedCamera} (distinct angle ${sceneNumber})`;
+    }
+    usedCameras.add(cameraShot.toLowerCase());
+
+    let pacing = cleanProseFragment(sb.pacing) || suggestedPacing;
+    const pacingFallbacks = ['snappy_cut', 'deadpan_pause', 'beat_drop', 'measured_hold', 'quiet_observation', 'comedic_snap'];
+    if (i > 0 && pacing.toLowerCase() === generatedScenes[i - 1].pacing.toLowerCase()) {
+      pacing =
+        pacingFallbacks.find((p) => p.toLowerCase() !== generatedScenes[i - 1].pacing.toLowerCase()) ||
+        'beat_drop';
+    }
+    usedPacings.add(pacing.toLowerCase());
+
+    const sanitizedAction = sanitizeBlacklistedPhrases(
+      rawSceneAction,
+      storyDna.story_arc === 'pov_monolog'
+    );
+    const fullAction = effectiveNoMusic ? stripMusicTerms(sanitizedAction) : sanitizedAction;
+    priorActions.push(fullAction);
+
+    const sbAudio = sb.audio && typeof sb.audio === 'object' ? (sb.audio as Record<string, any>) : {};
+    const dialogueOrVo = isSilentEpisode
+      ? ''
+      : sanitizeBlacklistedPhrases(
+          trimDialogueForDuration(
+            cleanProseFragment(sb.dialogue_or_vo ?? sbAudio.dialogue),
             duration
-          )
-    };
+          ),
+          storyDna.story_arc === 'pov_monolog'
+        );
 
-    if (sceneCount === 2) return [opening, finale];
-    if (sceneCount === 4) return [opening, middleAdventure, middleClimax, finale];
-    return [opening, middleAdventure, finale];
-  };
+    const rawSfx = cleanProseFragment(sb.sfx_ambience || sbAudio.sfx_and_music);
+    const sfxAmbience = effectiveNoMusic
+      ? stripMusicTerms(rawSfx) || genreNotes.sfx
+      : rawSfx || genreNotes.sfx;
 
-  const acts = buildSerializedActs();
-  const scenes = acts.map((act, idx) => {
-    const sceneNumber = idx + 1;
+    const sceneMusicCue = resolveMusicCue(
+      storyDna.music_direction,
+      effectiveNoMusic,
+      i,
+      sceneCount
+    );
+
+    const emotionShift =
+      cleanProseFragment(sb.emotion_shift) ||
+      (i === 0 ? 'focused -> curious' : i === sceneCount - 1 ? 'tense -> relieved' : 'curious -> surprised');
+
     const compiledVeoPrompt = buildCinematicVeoPrompt({
       mode: 'episode',
       duration,
@@ -1429,29 +1549,32 @@ app.post('/api/studio/episodes/storyboard', requireQizaSession, async (req: Requ
       facelessCharacter,
       noMusic: effectiveNoMusic,
       characterVisualLock: characterVisualDna,
+      propContinuityLock: propContinuity,
       worldVisualLock: worldVisualDna,
-      cameraFraming: act.camera,
-      continuityBridge: act.continuityBridge,
-      actionDescription: act.action,
-      dialogue: act.dialogue,
-      sfxAndMusic: sfxMusic,
-      musicCue
+      cameraFraming: cameraShot,
+      actionDescription: fullAction,
+      dialogue: dialogueOrVo,
+      sfxAndMusic: sfxAmbience,
+      musicCue: sceneMusicCue,
+      sceneNumber
     });
 
-    const fullAction = act.continuityBridge ? `${act.continuityBridge} ${act.action}` : act.action;
+    // Only mark continuous framing if camera_shot is identical (which we avoid) AND action explicitly continues same frame
+    const isContinuousFraming = false;
 
-    return {
+    generatedScenes.push({
       sceneNumber,
       scene_number: sceneNumber,
-      actLabel: act.actLabel,
-      shotType: act.shotType,
-      pacing: act.pacing,
-      camera_shot: act.camera,
+      actLabel,
+      shotType: cameraShot,
+      isContinuousFraming,
+      pacing,
+      camera_shot: cameraShot,
       action_beat: fullAction,
-      emotion_shift: act.emotionShift,
-      dialogue_or_vo: act.dialogue,
-      sfx_ambience: sfxMusic,
-      music_cue: musicCue,
+      emotion_shift: emotionShift,
+      dialogue_or_vo: dialogueOrVo,
+      sfx_ambience: sfxAmbience,
+      music_cue: sceneMusicCue,
       video_prompt: compiledVeoPrompt,
       recommendedModel,
       storyboard: {
@@ -1461,38 +1584,39 @@ app.post('/api/studio/episodes/storyboard', requireQizaSession, async (req: Requ
         no_music: effectiveNoMusic,
         story_dna: storyDna,
         scene_number: sceneNumber,
-        pacing: act.pacing,
-        camera_shot: act.camera,
+        pacing,
+        camera_shot: cameraShot,
         action_beat: fullAction,
-        emotion_shift: act.emotionShift,
-        dialogue_or_vo: act.dialogue,
-        sfx_ambience: sfxMusic,
-        music_cue: musicCue,
+        emotion_shift: emotionShift,
+        dialogue_or_vo: dialogueOrVo,
+        sfx_ambience: sfxAmbience,
+        music_cue: sceneMusicCue,
         video_prompt: compiledVeoPrompt,
-        title: `${episodeTitle} — ${act.actLabel}`,
+        title: `${episodeTitle} — ${actLabel}`,
         visual_style: visualStyle,
-        camera: `${act.shotType} — ${act.camera}`,
+        camera: cameraShot,
         action: fullAction,
         world_setting: worldVisualDna,
         audio: {
           voice_type: voice,
-          dialogue: act.dialogue || '-',
-          sfx_and_music: sfxMusic
+          dialogue: isSilentEpisode ? '-' : dialogueOrVo || '-',
+          sfx_and_music: sfxAmbience
         },
         compiled_veo_prompt: compiledVeoPrompt,
         character_bible: runningBible
       }
-    };
-  });
+    });
+  }
 
   return res.json({
-    title: episodeTitle,
+    title: episodeTitle || 'Episode Animasi',
     safety_passed: true,
     story_dna: storyDna,
     episodeSeed,
     facelessCharacter,
     noMusic: effectiveNoMusic,
     characterVisualDna,
+    propContinuity,
     worldVisualDna,
     voiceAcousticSignature: voiceProfile.signature,
     voiceSpeechMode: voiceProfile.speechMode,
@@ -1500,7 +1624,7 @@ app.post('/api/studio/episodes/storyboard', requireQizaSession, async (req: Requ
     world_setting: worldVisualDna,
     recommendedModel,
     production_mode: 'episode',
-    scenes
+    scenes: generatedScenes
   });
 });
 

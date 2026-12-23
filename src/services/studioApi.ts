@@ -349,6 +349,7 @@ export async function enhanceEpisodeStoryboard(
       scene_number: sn,
       actLabel: toSafeString(item?.actLabel, `Adegan ${idx + 1}`),
       shotType: item?.shotType ? toSafeString(item.shotType) : undefined,
+      isContinuousFraming: Boolean(item?.isContinuousFraming),
       pacing: item?.pacing ? toSafeString(item.pacing) : sb.pacing,
       camera_shot: item?.camera_shot ? toSafeString(item.camera_shot) : sb.camera_shot,
       action_beat: item?.action_beat ? toSafeString(item.action_beat) : sb.action_beat,
@@ -385,6 +386,7 @@ export async function enhanceEpisodeStoryboard(
     characterVisualDna: raw.characterVisualDna
       ? toSafeString(raw.characterVisualDna)
       : undefined,
+    propContinuity: raw.propContinuity ? toSafeString(raw.propContinuity) : undefined,
     worldVisualDna: raw.worldVisualDna ? toSafeString(raw.worldVisualDna) : undefined,
     voiceAcousticSignature: raw.voiceAcousticSignature
       ? toSafeString(raw.voiceAcousticSignature)

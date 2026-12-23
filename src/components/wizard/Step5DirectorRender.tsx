@@ -77,6 +77,7 @@ interface Step5DirectorRenderProps {
   noMusic?: boolean;
   mood: string;
   storyDna?: StoryDna;
+  onRerollStoryDna?: () => StoryDna;
   duration: VideoDuration;
   aspectRatio: VideoAspectRatio;
   sceneNumber: number;
@@ -109,6 +110,7 @@ export const Step5DirectorRender: React.FC<Step5DirectorRenderProps> = ({
   noMusic = false,
   mood,
   storyDna,
+  onRerollStoryDna,
   duration,
   aspectRatio,
   sceneNumber,
@@ -132,6 +134,7 @@ export const Step5DirectorRender: React.FC<Step5DirectorRenderProps> = ({
         noMusic={noMusic}
         mood={mood}
         storyDna={storyDna}
+        onRerollStoryDna={onRerollStoryDna}
         duration={duration}
         aspectRatio={aspectRatio}
         episodeSceneCount={episodeSceneCount}
@@ -187,7 +190,7 @@ export const Step5DirectorRender: React.FC<Step5DirectorRenderProps> = ({
     };
   }, []);
 
-  const runEnhanceStoryboard = async () => {
+  const runEnhanceStoryboard = async (useReroll = false) => {
     setIsEnhancing(true);
     setEnhanceError('');
     setJob(null);
@@ -197,6 +200,8 @@ export const Step5DirectorRender: React.FC<Step5DirectorRenderProps> = ({
     setSaveError('');
     revokeCurrentBlob();
     setVideoObjectUrl(null);
+
+    const activeDna = useReroll && onRerollStoryDna ? onRerollStoryDna() : storyDna;
 
     try {
       const data = await enhanceStudioPrompt({
@@ -210,7 +215,7 @@ export const Step5DirectorRender: React.FC<Step5DirectorRenderProps> = ({
         mode: 'single',
         facelessCharacter,
         noMusic,
-        story_dna: storyDna
+        story_dna: activeDna
       });
 
       const fallbackModel = `veo-3.1-lite-8s-${aspectRatio}`;
@@ -528,7 +533,7 @@ export const Step5DirectorRender: React.FC<Step5DirectorRenderProps> = ({
             </button>
             <button
               type="button"
-              onClick={runEnhanceStoryboard}
+              onClick={() => runEnhanceStoryboard(true)}
               className="min-h-[44px] py-2.5 px-5 rounded-xl bg-amber-500 hover:bg-amber-600 text-white text-xs font-extrabold flex items-center gap-1.5 cursor-pointer"
             >
               <RefreshCw className="w-4 h-4" />
@@ -774,7 +779,7 @@ export const Step5DirectorRender: React.FC<Step5DirectorRenderProps> = ({
                   </div>
                   <button
                     type="button"
-                    onClick={runEnhanceStoryboard}
+                    onClick={() => runEnhanceStoryboard(true)}
                     disabled={isStartingJob}
                     className="py-2 px-3 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer shrink-0"
                   >
@@ -892,13 +897,29 @@ export const Step5DirectorRender: React.FC<Step5DirectorRenderProps> = ({
                 </p>
               </div>
 
-              <div className="p-3.5 rounded-2xl bg-indigo-50 border border-indigo-200 space-y-1">
-                <div className="text-[11px] font-extrabold text-indigo-800 uppercase tracking-wider flex items-center gap-1.5">
-                  <Camera className="w-3.5 h-3.5" />
-                  <span>Kamera</span>
+              <div className="p-3.5 rounded-2xl bg-indigo-50 border border-indigo-200 space-y-1.5">
+                <div className="flex flex-wrap items-center justify-between gap-1.5">
+                  <div className="text-[11px] font-extrabold text-indigo-800 uppercase tracking-wider flex items-center gap-1.5">
+                    <Camera className="w-3.5 h-3.5" />
+                    <span>Kamera</span>
+                  </div>
+                  {(storyboard.pacing || storyboard.emotion_shift) && (
+                    <div className="flex flex-wrap items-center gap-1">
+                      {storyboard.pacing && (
+                        <span className="px-2 py-0.5 rounded-md bg-white text-indigo-800 border border-indigo-200 text-[10px] font-bold">
+                          Pacing: {storyboard.pacing}
+                        </span>
+                      )}
+                      {storyboard.emotion_shift && (
+                        <span className="px-2 py-0.5 rounded-md bg-white text-slate-700 border border-slate-200 text-[10px] font-bold">
+                          {storyboard.emotion_shift}
+                        </span>
+                      )}
+                    </div>
+                  )}
                 </div>
                 <p className="text-xs sm:text-sm font-semibold text-slate-800 leading-relaxed">
-                  {storyboard.camera || '-'}
+                  {storyboard.camera_shot || storyboard.camera || '-'}
                 </p>
               </div>
 
