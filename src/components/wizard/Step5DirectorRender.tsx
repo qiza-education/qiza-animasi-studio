@@ -39,6 +39,7 @@ import {
   cancelStudioJob,
   createStudioJob,
   enhanceStudioPrompt,
+  fetchCreditBalance,
   fetchProtectedStudioVideo,
   getStudioJobStatus,
   saveProject,
@@ -78,6 +79,8 @@ interface Step5DirectorRenderProps {
   mood: string;
   storyDna?: StoryDna;
   onRerollStoryDna?: () => StoryDna;
+  studentCredits?: number;
+  onCreditsChange?: (nextBalance: number) => void;
   duration: VideoDuration;
   aspectRatio: VideoAspectRatio;
   sceneNumber: number;
@@ -111,6 +114,8 @@ export const Step5DirectorRender: React.FC<Step5DirectorRenderProps> = ({
   mood,
   storyDna,
   onRerollStoryDna,
+  studentCredits,
+  onCreditsChange,
   duration,
   aspectRatio,
   sceneNumber,
@@ -135,6 +140,8 @@ export const Step5DirectorRender: React.FC<Step5DirectorRenderProps> = ({
         mood={mood}
         storyDna={storyDna}
         onRerollStoryDna={onRerollStoryDna}
+        studentCredits={studentCredits}
+        onCreditsChange={onCreditsChange}
         duration={duration}
         aspectRatio={aspectRatio}
         episodeSceneCount={episodeSceneCount}
@@ -225,14 +232,17 @@ export const Step5DirectorRender: React.FC<Step5DirectorRenderProps> = ({
       setStoryboard(data.storyboard);
       setRecommendedModel(normalizedModel);
       setCompiledPrompt(toSafeString(data.storyboard?.compiled_veo_prompt));
+      void fetchCreditBalance().then(({ balance }) => onCreditsChange?.(balance)).catch(() => {});
     } catch (err: any) {
       if (err instanceof SessionExpiredError) {
         onSessionExpired(err.message);
         return;
       }
+      const refSuffix = err?.refId ? ` (Kode: ${err.refId})` : '';
       setEnhanceError(
-        toSafeString(err?.message ?? err, 'Gagal menyusun storyboard dengan Sutradara AI.')
+        `${toSafeString(err?.message ?? err, 'Gagal menyusun storyboard dengan Sutradara AI.')}${refSuffix}`
       );
+      void fetchCreditBalance().then(({ balance }) => onCreditsChange?.(balance)).catch(() => {});
     } finally {
       setIsEnhancing(false);
     }
@@ -268,8 +278,14 @@ export const Step5DirectorRender: React.FC<Step5DirectorRenderProps> = ({
         if (nextJob.status === 'queued' || nextJob.status === 'processing') {
           timerId = window.setTimeout(poll, 4000);
         } else if (nextJob.status === 'failed') {
+          if (typeof nextJob.balanceAfter === 'number') {
+            onCreditsChange?.(nextJob.balanceAfter);
+          } else {
+            void fetchCreditBalance().then(({ balance }) => onCreditsChange?.(balance)).catch(() => {});
+          }
+          const refSuffix = nextJob.refId ? ` (Kode: ${nextJob.refId})` : '';
           setJobError(
-            toSafeString(nextJob.error, 'Video gagal diproses oleh server render.')
+            `${toSafeString(nextJob.error, 'Video gagal diproses oleh server render.')}${refSuffix}`
           );
         }
       } catch (err: any) {
@@ -455,13 +471,20 @@ export const Step5DirectorRender: React.FC<Step5DirectorRenderProps> = ({
         promptToSend,
         modelToSend
       );
+      if (typeof createdJob.balanceAfter === 'number') {
+        onCreditsChange?.(createdJob.balanceAfter);
+      } else {
+        void fetchCreditBalance().then(({ balance }) => onCreditsChange?.(balance)).catch(() => {});
+      }
       setJob(createdJob);
     } catch (err: any) {
       if (err instanceof SessionExpiredError) {
         onSessionExpired(err.message);
         return;
       }
-      setJobError(toSafeString(err?.message ?? err, 'Gagal memulai render video.'));
+      const refSuffix = err?.refId ? ` (Kode: ${err.refId})` : '';
+      setJobError(`${toSafeString(err?.message ?? err, 'Gagal memulai render video.')}${refSuffix}`);
+      void fetchCreditBalance().then(({ balance }) => onCreditsChange?.(balance)).catch(() => {});
     } finally {
       setIsStartingJob(false);
     }
@@ -488,6 +511,8 @@ export const Step5DirectorRender: React.FC<Step5DirectorRenderProps> = ({
   };
 
   const renderCreditCost = getRenderVideoCreditCost(duration);
+  const hasInsufficientCredits =
+    typeof studentCredits === 'number' && studentCredits < renderCreditCost;
   const isRenderingActive =
     job !== null && (job.status === 'queued' || job.status === 'processing');
 
@@ -820,6 +845,28 @@ export const Step5DirectorRender: React.FC<Step5DirectorRenderProps> = ({
                   </div>
                 )}
 
+                {typeof studentCredits === 'number' && (
+                  <div
+                    className={`p-3.5 rounded-2xl border text-xs font-bold flex flex-wrap items-center justify-between gap-2 ${
+                      hasInsufficientCredits
+                        ? 'bg-rose-50 border-rose-200 text-rose-800'
+                        : 'bg-amber-50 border-amber-200 text-amber-950'
+                    }`}
+                  >
+                    <span className="flex items-center gap-1.5">
+                      <Coins className="w-4 h-4 text-amber-500 shrink-0" />
+                      <span>
+                        Saldo Kamu: <strong className="tabular-nums">{studentCredits} Kredit</strong>
+                      </span>
+                    </span>
+                    <span className="tabular-nums">
+                      {hasInsufficientCredits
+                        ? `Token belum cukup (butuh ${renderCreditCost} Kredit)`
+                        : `Biaya Render: ${formatCreditBadge(renderCreditCost)}`}
+                    </span>
+                  </div>
+                )}
+
                 <div className="flex flex-col sm:flex-row items-center justify-between gap-3 pt-1">
                   <button
                     type="button"
@@ -834,8 +881,8 @@ export const Step5DirectorRender: React.FC<Step5DirectorRenderProps> = ({
                   <button
                     type="button"
                     onClick={handleStartRender}
-                    disabled={isStartingJob}
-                    className="w-full sm:w-auto min-h-[48px] py-3.5 px-7 rounded-2xl bg-gradient-to-r from-emerald-500 to-teal-500 hover:from-emerald-600 hover:to-teal-600 text-white font-extrabold text-sm sm:text-base flex items-center justify-center gap-2 shadow-lg shadow-emerald-500/25 transition-all cursor-pointer disabled:opacity-65"
+                    disabled={isStartingJob || hasInsufficientCredits}
+                    className="w-full sm:w-auto min-h-[48px] py-3.5 px-7 rounded-2xl bg-gradient-to-r from-emerald-500 to-teal-500 hover:from-emerald-600 hover:to-teal-600 text-white font-extrabold text-sm sm:text-base flex items-center justify-center gap-2 shadow-lg shadow-emerald-500/25 transition-all cursor-pointer disabled:opacity-55 disabled:cursor-not-allowed"
                   >
                     {isStartingJob ? (
                       <>

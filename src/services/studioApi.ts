@@ -34,6 +34,24 @@ export class SessionExpiredError extends Error {
   }
 }
 
+export class ApiRequestError extends Error {
+  code?: string;
+  refId?: string;
+  refunded?: boolean;
+  status: number;
+  constructor(
+    message: string,
+    opts: { status: number; code?: string; refId?: string; refunded?: boolean }
+  ) {
+    super(message);
+    this.name = 'ApiRequestError';
+    this.status = opts.status;
+    this.code = opts.code;
+    this.refId = opts.refId;
+    this.refunded = opts.refunded;
+  }
+}
+
 export function toSafeString(value: unknown, fallback = ''): string {
   if (typeof value === 'string') return value;
   if (typeof value === 'number' || typeof value === 'boolean') return String(value);
@@ -108,7 +126,7 @@ export function normalizeStudioJob(raw: unknown): StudioJob {
       candidate.video_path
   ).trim();
 
-  const errorText = candidate.error ? toSafeString(candidate.error) : undefined;
+  const errorText = candidate.error ? scrubUserFacingError(candidate.error) : undefined;
 
   return {
     ...candidate,
@@ -116,6 +134,14 @@ export function normalizeStudioJob(raw: unknown): StudioJob {
     status: normalizeJobStatus(candidate.status),
     progress,
     error: errorText,
+    refId: candidate.refId ? toSafeString(candidate.refId) : undefined,
+    refunded: typeof candidate.refunded === 'boolean' ? candidate.refunded : undefined,
+    balanceAfter:
+      typeof root.balanceAfter === 'number'
+        ? root.balanceAfter
+        : typeof candidate.balanceAfter === 'number'
+        ? candidate.balanceAfter
+        : undefined,
     result: videoPath
       ? { ...(rawResult || {}), videoPath }
       : rawResult
@@ -199,6 +225,19 @@ function buildHeaders(extra?: Record<string, string>): HeadersInit {
   };
 }
 
+export function scrubUserFacingError(raw: unknown, fallback = 'Terjadi kendala saat memproses permintaan. Tunggu beberapa menit lalu coba lagi.'): string {
+  const msg = toSafeString(raw, fallback).trim();
+  if (!msg) return fallback;
+  // Never show Chinese characters, internal provider names, raw URLs, or JSON blobs to users
+  if (
+    /[\u4e00-\u9fff]/.test(msg) ||
+    /flow2api|keeps-api|https?:\/\/|localhost:\d+|^\s*[\[{]/i.test(msg)
+  ) {
+    return fallback;
+  }
+  return msg;
+}
+
 async function handleJsonResponse<T>(res: Response, fallbackMsg: string): Promise<T> {
   const text = await res.text();
   let data: any = {};
@@ -211,20 +250,25 @@ async function handleJsonResponse<T>(res: Response, fallbackMsg: string): Promis
   if (res.status === 401) {
     clearStoredSessionToken();
     throw new SessionExpiredError(
-      toSafeString(
+      scrubUserFacingError(
         data?.error ?? data?.message,
-        'Sesi belajarmu sudah berakhir. Yuk masuk lagi lewat Kelas Qiza!'
+        'Sesi kamu sudah berakhir. Silakan masuk lagi.'
       ),
       toSafeString(data?.code, 'SSO_TOKEN_EXPIRED')
     );
   }
 
   if (!res.ok) {
-    const errMessage = toSafeString(
+    const errMessage = scrubUserFacingError(
       data?.error ?? data?.message ?? data?.detail,
-      `${fallbackMsg} (HTTP ${res.status})`
+      fallbackMsg
     );
-    throw new Error(errMessage || `${fallbackMsg} (HTTP ${res.status})`);
+    throw new ApiRequestError(errMessage || fallbackMsg, {
+      status: res.status,
+      code: data?.code ? toSafeString(data.code) : undefined,
+      refId: data?.refId ? toSafeString(data.refId) : undefined,
+      refunded: typeof data?.refunded === 'boolean' ? data.refunded : undefined
+    });
   }
 
   return data as T;
@@ -406,11 +450,24 @@ export async function enhanceEpisodeStoryboard(
   };
 }
 
+export async function fetchCreditBalance(): Promise<{ balance: number }> {
+  const res = await fetch('/api/credits/balance', {
+    method: 'GET',
+    credentials: 'include',
+    headers: buildHeaders()
+  });
+  return handleJsonResponse<{ balance: number }>(
+    res,
+    'Gagal memeriksa saldo kredit saat ini.'
+  );
+}
+
 export interface CreateStudioJobOptions {
   seed?: number;
   sceneIndex?: number;
   anchorSceneVideoUrl?: string;
   previousSceneVideoUrl?: string;
+  idempotencyKey?: string;
 }
 
 export async function createStudioJob(
@@ -432,10 +489,19 @@ export async function createStudioJob(
     payload.previousSceneVideoUrl = options.previousSceneVideoUrl;
   }
 
+  const idemKey =
+    options?.idempotencyKey ||
+    (typeof crypto !== 'undefined' && crypto.randomUUID
+      ? crypto.randomUUID()
+      : `${Date.now()}-${Math.random().toString(36).slice(2)}`);
+
   const res = await fetch('/api/studio/jobs', {
     method: 'POST',
     credentials: 'include',
-    headers: buildHeaders({ 'Content-Type': 'application/json' }),
+    headers: buildHeaders({
+      'Content-Type': 'application/json',
+      'Idempotency-Key': idemKey
+    }),
     body: JSON.stringify(payload)
   });
   const raw = await handleJsonResponse<unknown>(
@@ -500,11 +566,11 @@ export async function fetchProtectedStudioVideo(
     let parsedMsg = '';
     try {
       const parsed = JSON.parse(errText);
-      parsedMsg = toSafeString(parsed?.error ?? parsed?.message);
+      parsedMsg = scrubUserFacingError(parsed?.error ?? parsed?.message, '');
     } catch {
       parsedMsg = '';
     }
-    throw new Error(parsedMsg || `Gagal memuat video dari studio (HTTP ${res.status})`);
+    throw new Error(parsedMsg || 'Gagal memuat video dari studio. Coba beberapa saat lagi.');
   }
 
   const blob = await res.blob();

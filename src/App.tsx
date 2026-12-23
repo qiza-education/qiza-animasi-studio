@@ -12,6 +12,7 @@ import { MyProjectsGallery } from './components/MyProjectsGallery';
 import { Navbar } from './components/Navbar';
 import { WelcomeAuthGate } from './components/WelcomeAuthGate';
 import {
+  fetchCreditBalance,
   fetchCurrentSsoSession,
   listProjects,
   logoutSsoSession,
@@ -146,6 +147,11 @@ export default function App() {
       const filtered = prev.filter((p) => p.id !== saved.id);
       return [saved, ...filtered];
     });
+    void fetchCreditBalance()
+      .then(({ balance }) => {
+        setStudent((prev) => (prev ? { ...prev, credits: balance } : prev));
+      })
+      .catch(() => {});
   };
 
   const handleContinueNextScene = (nextBible: CharacterBible) => {
@@ -214,6 +220,10 @@ export default function App() {
         {activeTab === 'wizard' ? (
           <AnimationWizard
             key={wizardResetKey}
+            studentCredits={student.credits}
+            onCreditsChange={(nextBalance) =>
+              setStudent((prev) => (prev ? { ...prev, credits: nextBalance } : prev))
+            }
             activeProjectId={activeProjectId}
             activeProjectTitle={activeProjectTitle}
             existingScenes={existingScenes}

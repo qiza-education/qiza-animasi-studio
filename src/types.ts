@@ -198,6 +198,9 @@ export interface StudioJob {
   status: StudioJobStatus;
   progress?: number;
   error?: string;
+  refId?: string;
+  refunded?: boolean;
+  balanceAfter?: number;
   result?: StudioJobResult;
   [key: string]: unknown;
 }

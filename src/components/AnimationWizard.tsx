@@ -31,6 +31,8 @@ import { Step5DirectorRender } from './wizard/Step5DirectorRender';
 import { WizardProgress, WizardStep } from './wizard/WizardProgress';
 
 interface AnimationWizardProps {
+  studentCredits?: number;
+  onCreditsChange?: (nextBalance: number) => void;
   activeProjectId?: string;
   activeProjectTitle: string;
   existingScenes: ProjectSceneRecord[];
@@ -45,6 +47,8 @@ interface AnimationWizardProps {
 }
 
 export const AnimationWizard: React.FC<AnimationWizardProps> = ({
+  studentCredits,
+  onCreditsChange,
   activeProjectId,
   activeProjectTitle,
   existingScenes,
@@ -180,6 +184,8 @@ export const AnimationWizard: React.FC<AnimationWizardProps> = ({
           mood={GENRE_MOOD_LABELS[(resolvedStoryDna || storyDna).genre_mood]}
           storyDna={resolvedStoryDna || resolveStoryDnaForGeneration(storyDna, recentStoryDna, noMusic)}
           onRerollStoryDna={handleRerollStoryDna}
+          studentCredits={studentCredits}
+          onCreditsChange={onCreditsChange}
           duration={duration}
           aspectRatio={aspectRatio}
           sceneNumber={sceneNumber}

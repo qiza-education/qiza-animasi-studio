@@ -30,12 +30,14 @@ import {
 } from 'lucide-react';
 import {
   formatCreditBadge,
-  getEpisodeEstimatedCredits
+  getEpisodeEstimatedCredits,
+  getRenderVideoCreditCost
 } from '../../config/credits';
 import {
   createStudioJob,
   enhanceEpisodeStoryboard,
   extractVideoFileName,
+  fetchCreditBalance,
   fetchProtectedStudioVideo,
   getStudioJobStatus,
   mergeStudioVideos,
@@ -71,6 +73,8 @@ interface EpisodeDirectorRenderProps {
   mood: string;
   storyDna?: StoryDna;
   onRerollStoryDna?: () => StoryDna;
+  studentCredits?: number;
+  onCreditsChange?: (nextBalance: number) => void;
   duration: VideoDuration;
   aspectRatio: VideoAspectRatio;
   episodeSceneCount: EpisodeSceneCount;
@@ -124,6 +128,8 @@ export const EpisodeDirectorRender: React.FC<EpisodeDirectorRenderProps> = ({
   mood,
   storyDna,
   onRerollStoryDna,
+  studentCredits,
+  onCreditsChange,
   duration,
   aspectRatio,
   episodeSceneCount,
@@ -259,15 +265,18 @@ export const EpisodeDirectorRender: React.FC<EpisodeDirectorRenderProps> = ({
           status: 'waiting'
         }))
       );
+      void fetchCreditBalance().then(({ balance }) => onCreditsChange?.(balance)).catch(() => {});
     } catch (err: any) {
       if (unmountedRef.current) return;
       if (err instanceof SessionExpiredError) {
         onSessionExpired(err.message);
         return;
       }
+      const refSuffix = err?.refId ? ` (Kode: ${err.refId})` : '';
       setEnhanceError(
-        toSafeString(err?.message ?? err, 'Gagal menyusun naskah episode dengan Sutradara AI.')
+        `${toSafeString(err?.message ?? err, 'Gagal menyusun naskah episode dengan Sutradara AI.')}${refSuffix}`
       );
+      void fetchCreditBalance().then(({ balance }) => onCreditsChange?.(balance)).catch(() => {});
     } finally {
       if (!unmountedRef.current) {
         setIsEnhancing(false);
@@ -431,19 +440,24 @@ export const EpisodeDirectorRender: React.FC<EpisodeDirectorRenderProps> = ({
             previousSceneVideoUrl
           });
           createdJob = res.job;
+          if (typeof createdJob.balanceAfter === 'number') {
+            onCreditsChange?.(createdJob.balanceAfter);
+          }
         } catch (err: any) {
           if (err instanceof SessionExpiredError) {
             onSessionExpired(err.message);
             return;
           }
-          const msg = toSafeString(
+          const refSuffix = err?.refId ? ` (Kode: ${err.refId})` : '';
+          const msg = `${toSafeString(
             err?.message ?? err,
             `Gagal memulai render Adegan ${current.sceneNumber}.`
-          );
+          )}${refSuffix}`;
           updateSceneAt(i, { status: 'failed', error: msg });
           setPipelineStage('error');
           setPipelineError(msg);
           setActiveSceneIndex(null);
+          void fetchCreditBalance().then(({ balance }) => onCreditsChange?.(balance)).catch(() => {});
           return;
         }
 
@@ -487,10 +501,16 @@ export const EpisodeDirectorRender: React.FC<EpisodeDirectorRenderProps> = ({
         }
 
         if (currentJob.status !== 'completed' || !currentJob.result?.videoPath) {
-          const msg = toSafeString(
+          if (typeof currentJob.balanceAfter === 'number') {
+            onCreditsChange?.(currentJob.balanceAfter);
+          } else {
+            void fetchCreditBalance().then(({ balance }) => onCreditsChange?.(balance)).catch(() => {});
+          }
+          const refSuffix = currentJob.refId ? ` (Kode: ${currentJob.refId})` : '';
+          const msg = `${toSafeString(
             currentJob.error,
             `Adegan ${current.sceneNumber} (${current.actLabel}) gagal diproses oleh studio render.`
-          );
+          )}${refSuffix}`;
           updateSceneAt(i, { status: 'failed', error: msg });
           setPipelineStage('error');
           setPipelineError(msg);
@@ -596,6 +616,10 @@ export const EpisodeDirectorRender: React.FC<EpisodeDirectorRenderProps> = ({
 
   const firstFailedOrPendingIndex = scenes.findIndex((s) => s.status !== 'completed');
   const completedCount = scenes.filter((s) => s.status === 'completed').length;
+  const remainingScenesCount = Math.max(0, scenes.length - completedCount);
+  const renderOnlyRemainingCredits = getRenderVideoCreditCost(duration) * remainingScenesCount;
+  const hasInsufficientCredits =
+    typeof studentCredits === 'number' && studentCredits < renderOnlyRemainingCredits;
   const totalEstimatedCredits = getEpisodeEstimatedCredits(episodeSceneCount, duration);
   const isBusy = pipelineStage === 'rendering' || pipelineStage === 'merging';
 
@@ -903,6 +927,28 @@ export const EpisodeDirectorRender: React.FC<EpisodeDirectorRenderProps> = ({
                   </div>
                 )}
 
+                {typeof studentCredits === 'number' && (
+                  <div
+                    className={`p-3.5 rounded-2xl border text-xs font-bold flex flex-wrap items-center justify-between gap-2 ${
+                      hasInsufficientCredits
+                        ? 'bg-rose-50 border-rose-200 text-rose-800'
+                        : 'bg-indigo-50/70 border-indigo-200 text-indigo-950'
+                    }`}
+                  >
+                    <span className="flex items-center gap-1.5">
+                      <Coins className="w-4 h-4 text-amber-500 shrink-0" />
+                      <span>
+                        Saldo Kamu: <strong className="tabular-nums">{studentCredits} Kredit</strong>
+                      </span>
+                    </span>
+                    <span className="tabular-nums">
+                      {hasInsufficientCredits
+                        ? `Token belum cukup (butuh ${renderOnlyRemainingCredits} Kredit)`
+                        : `Biaya Render (${remainingScenesCount} adegan): ${formatCreditBadge(renderOnlyRemainingCredits)}`}
+                    </span>
+                  </div>
+                )}
+
                 <div className="flex flex-col sm:flex-row items-center justify-between gap-3 pt-1">
                   <button
                     type="button"
@@ -916,8 +962,9 @@ export const EpisodeDirectorRender: React.FC<EpisodeDirectorRenderProps> = ({
                   {pipelineStage === 'error' && firstFailedOrPendingIndex > 0 ? (
                     <button
                       type="button"
+                      disabled={hasInsufficientCredits}
                       onClick={() => runEpisodePipeline(firstFailedOrPendingIndex)}
-                      className="w-full sm:w-auto min-h-[48px] py-3.5 px-7 rounded-2xl bg-gradient-to-r from-amber-500 to-rose-500 hover:from-amber-600 hover:to-rose-600 text-white font-extrabold text-sm sm:text-base flex items-center justify-center gap-2 shadow-lg transition-all cursor-pointer"
+                      className="w-full sm:w-auto min-h-[48px] py-3.5 px-7 rounded-2xl bg-gradient-to-r from-amber-500 to-rose-500 hover:from-amber-600 hover:to-rose-600 text-white font-extrabold text-sm sm:text-base flex items-center justify-center gap-2 shadow-lg transition-all cursor-pointer disabled:opacity-55 disabled:cursor-not-allowed"
                     >
                       <RefreshCw className="w-5 h-5" />
                       <span>
@@ -927,8 +974,9 @@ export const EpisodeDirectorRender: React.FC<EpisodeDirectorRenderProps> = ({
                   ) : (
                     <button
                       type="button"
+                      disabled={hasInsufficientCredits}
                       onClick={() => runEpisodePipeline(0)}
-                      className="w-full sm:w-auto min-h-[48px] py-3.5 px-7 rounded-2xl bg-gradient-to-r from-indigo-600 to-emerald-500 hover:from-indigo-700 hover:to-emerald-600 text-white font-extrabold text-sm sm:text-base flex items-center justify-center gap-2 shadow-lg shadow-indigo-500/20 transition-all cursor-pointer"
+                      className="w-full sm:w-auto min-h-[48px] py-3.5 px-7 rounded-2xl bg-gradient-to-r from-indigo-600 to-emerald-500 hover:from-indigo-700 hover:to-emerald-600 text-white font-extrabold text-sm sm:text-base flex items-center justify-center gap-2 shadow-lg shadow-indigo-500/20 transition-all cursor-pointer disabled:opacity-55 disabled:cursor-not-allowed"
                     >
                       <Play className="w-5 h-5 fill-current" />
                       <span>Buat 1 Episode Utuh</span>

@@ -13,6 +13,7 @@ import { Readable } from 'stream';
 import type { ReadableStream as NodeWebReadableStream } from 'stream/web';
 import { fileURLToPath } from 'url';
 import { Pool } from 'pg';
+import { CREDIT_COSTS } from './src/config/credits';
 
 dotenv.config();
 
@@ -29,6 +30,11 @@ const SESSION_SECRET =
   (IS_PRODUCTION
     ? crypto.randomBytes(32).toString('hex')
     : 'dev-qiza-animasi-local-hmac-secret');
+if (IS_PRODUCTION && process.env.DEV_BYPASS_SSO === 'true') {
+  console.error(
+    '[SECURITY] DEV_BYPASS_SSO=true terdeteksi pada NODE_ENV=production. Bypass diblokir keras!'
+  );
+}
 const DEV_BYPASS_SSO = !IS_PRODUCTION && process.env.DEV_BYPASS_SSO === 'true';
 
 const SESSION_COOKIE_NAME = 'qiza_animasi_session';
@@ -125,6 +131,27 @@ async function initializeDatabase(): Promise<void> {
       );
       CREATE INDEX IF NOT EXISTS idx_qiza_animasi_projects_user_id
         ON qiza_animasi_projects(user_id, updated_at DESC);
+
+      CREATE TABLE IF NOT EXISTS qiza_animasi_credit_accounts (
+        user_id TEXT PRIMARY KEY,
+        balance INTEGER NOT NULL DEFAULT 0,
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      );
+
+      CREATE TABLE IF NOT EXISTS qiza_animasi_credit_ledger (
+        id UUID PRIMARY KEY,
+        user_id TEXT NOT NULL,
+        idempotency_key TEXT UNIQUE,
+        job_id TEXT,
+        cost INTEGER NOT NULL,
+        status TEXT NOT NULL,
+        refunded BOOLEAN NOT NULL DEFAULT FALSE,
+        ref_id TEXT,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      );
+      CREATE INDEX IF NOT EXISTS idx_qiza_animasi_ledger_job
+        ON qiza_animasi_credit_ledger(user_id, job_id);
     `);
     console.log('[DB] Tabel qiza_animasi_projects siap di Neon PostgreSQL.');
   } catch (err) {
@@ -402,10 +429,13 @@ app.post('/api/sso/validate', async (req: Request, res: Response) => {
 
     const signedSession = signSessionToken(sessionPayload);
     setSessionCookie(res, signedSession);
+    const liveBalance = await ensureCreditAccount(student.user_id, student.credits).catch(
+      () => student.credits
+    );
 
     return res.json({
       authenticated: true,
-      student,
+      student: { ...student, credits: liveBalance },
       sessionToken: signedSession
     });
   } catch (err: any) {
@@ -418,12 +448,16 @@ app.post('/api/sso/validate', async (req: Request, res: Response) => {
   }
 });
 
-app.get('/api/sso/me', (req: Request, res: Response) => {
+app.get('/api/sso/me', async (req: Request, res: Response) => {
   const session = extractSessionFromRequest(req);
   if (session) {
+    const liveBalance = await ensureCreditAccount(
+      session.student.user_id,
+      session.student.credits
+    ).catch(() => session.student.credits);
     return res.json({
       authenticated: true,
-      student: session.student
+      student: { ...session.student, credits: liveBalance }
     });
   }
 
@@ -438,9 +472,12 @@ app.get('/api/sso/me', (req: Request, res: Response) => {
       plan: 'Mode Pengembang',
       credits: 100
     };
+    const liveBalance = await ensureCreditAccount(devStudent.user_id, devStudent.credits).catch(
+      () => devStudent.credits
+    );
     const devSession: QizaSessionData = {
       ssoToken: 'dev-bypass-token',
-      student: devStudent,
+      student: { ...devStudent, credits: liveBalance },
       iat: now,
       exp: now + SESSION_TTL_MS
     };
@@ -448,7 +485,7 @@ app.get('/api/sso/me', (req: Request, res: Response) => {
     setSessionCookie(res, signedSession);
     return res.json({
       authenticated: true,
-      student: devStudent,
+      student: devSession.student,
       sessionToken: signedSession,
       devBypass: true
     });
@@ -459,6 +496,126 @@ app.get('/api/sso/me', (req: Request, res: Response) => {
     code: 'SSO_TOKEN_EXPIRED',
     error: 'Silakan masuk melalui Portal Utama Kelas Qiza (https://qiza.my.id).'
   });
+});
+
+app.get('/api/credits/balance', requireQizaSession, async (req: Request, res: Response) => {
+  const student = req.qizaSession!.student;
+  const balance = await ensureCreditAccount(student.user_id, student.credits).catch(
+    () => student.credits
+  );
+  return res.json({
+    balance,
+    costs: CREDIT_COSTS
+  });
+});
+
+function isAdminRequest(req: Request): boolean {
+  const adminKey = (process.env.ADMIN_DIAGNOSTIC_KEY || '').trim();
+  const headerKey = String(req.headers['x-admin-key'] || '').trim();
+  const isAdminPlan =
+    String(req.qizaSession?.student?.plan || '').toLowerCase() === 'admin';
+  return Boolean((adminKey && headerKey && headerKey === adminKey) || isAdminPlan);
+}
+
+app.get('/api/admin/diagnostics', requireQizaSession, (req: Request, res: Response) => {
+  if (!isAdminRequest(req)) {
+    return res.status(403).json({
+      error: 'Akses ditolak.'
+    });
+  }
+  return res.json({
+    diagnostics: ADMIN_DIAGNOSTICS_BUFFER
+  });
+});
+
+app.get('/api/admin/credits/:userId', requireQizaSession, async (req: Request, res: Response) => {
+  if (!isAdminRequest(req)) {
+    return res.status(403).json({ error: 'Akses ditolak.' });
+  }
+  const targetUserId = String(req.params.userId || '').trim();
+  if (!targetUserId) {
+    return res.status(400).json({ error: 'userId wajib diisi.' });
+  }
+  const balance = await ensureCreditAccount(targetUserId, 0);
+  if (!pool) {
+    const entries = Array.from(memCreditLedger.values()).filter((r) => r.userId === targetUserId);
+    return res.json({ userId: targetUserId, balance, ledger: entries.slice(-20).reverse() });
+  }
+  const ledgerRes = await pool.query(
+    `SELECT id, job_id, cost, status, refunded, ref_id, created_at
+     FROM qiza_animasi_credit_ledger
+     WHERE user_id = $1
+     ORDER BY created_at DESC
+     LIMIT 20`,
+    [targetUserId]
+  );
+  return res.json({ userId: targetUserId, balance, ledger: ledgerRes.rows });
+});
+
+app.post('/api/admin/credits/adjust', requireQizaSession, async (req: Request, res: Response) => {
+  if (!isAdminRequest(req)) {
+    return res.status(403).json({ error: 'Akses ditolak.' });
+  }
+  const targetUserId = String(req.body?.userId || '').trim();
+  const amount = Math.floor(Number(req.body?.amount));
+  const reason = String(req.body?.reason || 'admin_adjust').trim().slice(0, 120);
+  if (!targetUserId || !Number.isFinite(amount) || amount === 0) {
+    return res.status(400).json({ error: 'userId dan amount (!= 0) wajib valid.' });
+  }
+
+  await ensureCreditAccount(targetUserId, 0);
+  if (!pool) {
+    const curr = memCreditAccounts.get(targetUserId) ?? 0;
+    const next = Math.max(0, curr + amount);
+    memCreditAccounts.set(targetUserId, next);
+    const id = crypto.randomUUID();
+    memCreditLedger.set(id, {
+      id,
+      userId: targetUserId,
+      idempotencyKey: `admin-${id}`,
+      jobId: reason,
+      cost: Math.abs(amount),
+      status: amount > 0 ? 'admin_topup' : 'admin_deduct',
+      refunded: false
+    });
+    return res.json({ ok: true, userId: targetUserId, balanceAfter: next });
+  }
+
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    const updated = await client.query(
+      `UPDATE qiza_animasi_credit_accounts
+       SET balance = GREATEST(0, balance + $2), updated_at = NOW()
+       WHERE user_id = $1
+       RETURNING balance`,
+      [targetUserId, amount]
+    );
+    const ledgerId = crypto.randomUUID();
+    await client.query(
+      `INSERT INTO qiza_animasi_credit_ledger (id, user_id, idempotency_key, job_id, cost, status, refunded)
+       VALUES ($1, $2, $3, $4, $5, $6, FALSE)`,
+      [
+        ledgerId,
+        targetUserId,
+        `admin-${ledgerId}`,
+        reason,
+        Math.abs(amount),
+        amount > 0 ? 'admin_topup' : 'admin_deduct'
+      ]
+    );
+    await client.query('COMMIT');
+    return res.json({
+      ok: true,
+      userId: targetUserId,
+      balanceAfter: Number(updated.rows[0]?.balance ?? 0)
+    });
+  } catch (err) {
+    await client.query('ROLLBACK').catch(() => {});
+    return res.status(500).json({ error: 'Gagal menyesuaikan saldo.' });
+  } finally {
+    client.release();
+  }
 });
 
 app.post('/api/sso/logout', (_req: Request, res: Response) => {
@@ -482,36 +639,396 @@ function ensureKeepsConfigured(res: Response): boolean {
 async function forwardJsonProxy(
   res: Response,
   targetUrl: string,
-  init: RequestInit
+  init: RequestInit,
+  context?: { route: string; userId?: string; jobId?: string }
 ): Promise<void> {
   try {
     const upstream = await fetch(targetUrl, init);
     const text = await upstream.text();
-    const contentType = upstream.headers.get('content-type') || '';
+    let parsed: Record<string, any> = {};
+    try {
+      parsed = text ? JSON.parse(text) : {};
+    } catch {
+      parsed = {};
+    }
 
-    if (contentType.includes('application/json')) {
-      res.status(upstream.status).setHeader('Content-Type', contentType).send(text || '{}');
+    if (!upstream.ok) {
+      const sanitized = sanitizeStudioError({
+        route: context?.route || targetUrl,
+        userId: context?.userId,
+        jobId: context?.jobId,
+        status: upstream.status,
+        rawBody: parsed && Object.keys(parsed).length > 0 ? parsed : text
+      });
+      res.status(sanitized.httpStatus).json(sanitized.body);
       return;
     }
 
-    // Jika upstream mengembalikan non-JSON (mis. halaman HTML 502/504 atau teks kosong)
-    try {
-      const parsed = text ? JSON.parse(text) : {};
+    if (parsed && Object.keys(parsed).length > 0) {
       res.status(upstream.status).json(parsed);
-    } catch {
-      const fallbackError = upstream.ok
-        ? { ok: true, raw: text }
-        : {
-            error: `Server mesin video mengembalikan respons non-JSON (HTTP ${upstream.status}).`
-          };
-      res.status(upstream.status).json(fallbackError);
+      return;
     }
+    res.status(upstream.status).json({ ok: true });
   } catch (err: any) {
-    console.error(`[Proxy Error] ${targetUrl}:`, err);
-    res.status(502).json({
-      error: 'Mesin studio video (keeps-api) sedang tidak terjangkau. Pastikan layanan video aktif.',
-      details: err?.message
+    const sanitized = sanitizeStudioError({
+      route: context?.route || targetUrl,
+      userId: context?.userId,
+      jobId: context?.jobId,
+      status: 502,
+      error: err
     });
+    res.status(sanitized.httpStatus).json(sanitized.body);
+  }
+}
+
+// ==========================================
+// 4B. DUAL-TIER ERROR SANITIZER & ATOMIC CREDITS
+// ==========================================
+interface AdminDiagnosticEntry {
+  timestamp: string;
+  refId: string;
+  route: string;
+  userId?: string;
+  jobId?: string;
+  httpStatus: number;
+  code: string;
+  rawError: string;
+  deductionStatus?: string;
+}
+
+const ADMIN_DIAGNOSTICS_BUFFER: AdminDiagnosticEntry[] = [];
+
+function scrubSensitiveText(input: unknown): string {
+  const raw =
+    typeof input === 'string'
+      ? input
+      : input && typeof input === 'object'
+      ? JSON.stringify(input)
+      : String(input || '');
+  return raw
+    .replace(/Bearer\s+[A-Za-z0-9._-]+/gi, 'Bearer [REDACTED]')
+    .replace(/(api[_-]?key|token|secret|password|cookie)\s*[:=]\s*[^\s,;}"']+/gi, '$1=[REDACTED]')
+    .replace(/postgres(?:ql)?:\/\/[^\s"']+/gi, '[REDACTED_DB_URL]')
+    .slice(0, 1000);
+}
+
+function sanitizeStudioError(params: {
+  route: string;
+  userId?: string;
+  jobId?: string;
+  status: number;
+  rawBody?: unknown;
+  error?: unknown;
+  refunded?: boolean;
+  deductionStatus?: string;
+}): {
+  httpStatus: number;
+  body: { error: string; code: string; refId: string; refunded: boolean };
+} {
+  const refId = `ERR-${crypto.randomBytes(3).toString('hex').toUpperCase()}`;
+  const rawText = scrubSensitiveText(
+    params.rawBody ?? (params.error as any)?.message ?? params.error ?? ''
+  );
+  const lower = rawText.toLowerCase();
+
+  let httpStatus = params.status >= 400 && params.status < 600 ? params.status : 502;
+  let code = 'STUDIO_ERROR';
+  let userMessage =
+    'Terjadi kendala saat memproses permintaan. Tunggu beberapa menit lalu coba lagi.';
+
+  const looksLikeProviderFailure =
+    httpStatus >= 500 ||
+    lower.includes('flow2api') ||
+    lower.includes('keeps-api') ||
+    lower.includes('stream error') ||
+    lower.includes('econnrefused') ||
+    lower.includes('timeout') ||
+    lower.includes('quota') ||
+    lower.includes('没有可用') ||
+    lower.includes('token') && (lower.includes('exhaust') || lower.includes('cooldown') || lower.includes('disable') || lower.includes('pool'));
+
+  if (httpStatus === 402 || lower.includes('insufficient')) {
+    httpStatus = 402;
+    code = 'INSUFFICIENT_CREDITS';
+    userMessage = 'Token kamu tidak cukup untuk membuat video ini.';
+  } else if (httpStatus === 401 || lower.includes('sso_token_expired')) {
+    httpStatus = 401;
+    code = 'SSO_TOKEN_EXPIRED';
+    userMessage = 'Sesi kamu sudah berakhir. Silakan masuk lagi.';
+  } else if (httpStatus === 429 || lower.includes('rate limit') || lower.includes('too many')) {
+    httpStatus = 429;
+    code = 'RATE_LIMITED';
+    userMessage = 'Server sedang ramai. Tunggu sebentar lalu coba lagi.';
+  } else if (lower.includes('safety') || lower.includes('policy') || lower.includes('content')) {
+    httpStatus = 400;
+    code = 'SAFETY_REJECTED';
+    userMessage =
+      'Ide atau prompt belum bisa diproses. Coba ubah sedikit ceritanya lalu generate ulang.';
+  } else if (looksLikeProviderFailure) {
+    httpStatus = httpStatus >= 500 ? httpStatus : 502;
+    code = 'PROVIDER_UNAVAILABLE';
+    userMessage = 'Video gagal dibuat untuk sementara. Tunggu beberapa menit lalu coba lagi.';
+  } else if (httpStatus === 400 || httpStatus === 422) {
+    httpStatus = 400;
+    code = 'VALIDATION_ERROR';
+    userMessage = 'Data belum lengkap atau tidak valid. Cek lagi input kamu lalu coba lagi.';
+  }
+
+  const refunded = Boolean(params.refunded);
+  if (refunded && code !== 'INSUFFICIENT_CREDITS') {
+    userMessage = `${userMessage} Token kamu otomatis dikembalikan.`;
+  }
+
+  const entry: AdminDiagnosticEntry = {
+    timestamp: new Date().toISOString(),
+    refId,
+    route: params.route,
+    userId: params.userId,
+    jobId: params.jobId,
+    httpStatus,
+    code,
+    rawError: rawText,
+    deductionStatus: params.deductionStatus
+  };
+  ADMIN_DIAGNOSTICS_BUFFER.unshift(entry);
+  if (ADMIN_DIAGNOSTICS_BUFFER.length > 100) {
+    ADMIN_DIAGNOSTICS_BUFFER.length = 100;
+  }
+  console.error(
+    `[Studio Error] ${entry.refId} route=${entry.route} user=${entry.userId || '-'} job=${entry.jobId || '-'} status=${entry.httpStatus} code=${entry.code} detail=${entry.rawError}`
+  );
+
+  return {
+    httpStatus,
+    body: {
+      error: userMessage,
+      code,
+      refId,
+      refunded
+    }
+  };
+}
+
+// In-memory credit fallback ONLY when DATABASE_URL is absent (local tests)
+const memCreditAccounts = new Map<string, number>();
+const memCreditLedger = new Map<
+  string,
+  { id: string; userId: string; idempotencyKey: string; jobId: string; cost: number; status: string; refunded: boolean }
+>();
+
+async function ensureCreditAccount(userId: string, initialCredits: number): Promise<number> {
+  const safeInitial = Math.max(0, Math.floor(Number(initialCredits || 0)));
+  if (!pool) {
+    if (!memCreditAccounts.has(userId)) {
+      memCreditAccounts.set(userId, safeInitial);
+    }
+    return memCreditAccounts.get(userId) ?? 0;
+  }
+  await pool.query(
+    `INSERT INTO qiza_animasi_credit_accounts (user_id, balance)
+     VALUES ($1, $2)
+     ON CONFLICT (user_id) DO NOTHING`,
+    [userId, safeInitial]
+  );
+  const res = await pool.query(
+    `SELECT balance FROM qiza_animasi_credit_accounts WHERE user_id = $1`,
+    [userId]
+  );
+  return Number(res.rows[0]?.balance ?? 0);
+}
+
+async function deductCreditsAtomic(params: {
+  userId: string;
+  initialCredits: number;
+  cost: number;
+  idempotencyKey: string;
+}): Promise<{
+  ok: boolean;
+  ledgerId: string;
+  balanceAfter: number;
+  alreadyExists?: boolean;
+  existingJobId?: string;
+}> {
+  const cost = Math.max(0, Math.floor(params.cost));
+  await ensureCreditAccount(params.userId, params.initialCredits);
+
+  if (!pool) {
+    for (const row of memCreditLedger.values()) {
+      if (row.idempotencyKey === params.idempotencyKey) {
+        return {
+          ok: true,
+          ledgerId: row.id,
+          balanceAfter: memCreditAccounts.get(params.userId) ?? 0,
+          alreadyExists: true,
+          existingJobId: row.jobId
+        };
+      }
+    }
+    const curr = memCreditAccounts.get(params.userId) ?? 0;
+    if (curr < cost) {
+      return { ok: false, ledgerId: '', balanceAfter: curr };
+    }
+    const nextBalance = curr - cost;
+    memCreditAccounts.set(params.userId, nextBalance);
+    const ledgerId = crypto.randomUUID();
+    memCreditLedger.set(ledgerId, {
+      id: ledgerId,
+      userId: params.userId,
+      idempotencyKey: params.idempotencyKey,
+      jobId: '',
+      cost,
+      status: 'deducted',
+      refunded: false
+    });
+    return { ok: true, ledgerId, balanceAfter: nextBalance };
+  }
+
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    const existing = await client.query(
+      `SELECT id, job_id, cost, status FROM qiza_animasi_credit_ledger WHERE idempotency_key = $1`,
+      [params.idempotencyKey]
+    );
+    if (existing.rows.length > 0) {
+      const bal = await client.query(
+        `SELECT balance FROM qiza_animasi_credit_accounts WHERE user_id = $1`,
+        [params.userId]
+      );
+      await client.query('COMMIT');
+      return {
+        ok: true,
+        ledgerId: existing.rows[0].id,
+        balanceAfter: Number(bal.rows[0]?.balance ?? 0),
+        alreadyExists: true,
+        existingJobId: existing.rows[0].job_id || undefined
+      };
+    }
+
+    const updated = await client.query(
+      `UPDATE qiza_animasi_credit_accounts
+       SET balance = balance - $2, updated_at = NOW()
+       WHERE user_id = $1 AND balance >= $2
+       RETURNING balance`,
+      [params.userId, cost]
+    );
+    if (updated.rows.length === 0) {
+      const bal = await client.query(
+        `SELECT balance FROM qiza_animasi_credit_accounts WHERE user_id = $1`,
+        [params.userId]
+      );
+      await client.query('ROLLBACK');
+      return {
+        ok: false,
+        ledgerId: '',
+        balanceAfter: Number(bal.rows[0]?.balance ?? 0)
+      };
+    }
+
+    const ledgerId = crypto.randomUUID();
+    await client.query(
+      `INSERT INTO qiza_animasi_credit_ledger (id, user_id, idempotency_key, cost, status, refunded)
+       VALUES ($1, $2, $3, $4, 'deducted', FALSE)`,
+      [ledgerId, params.userId, params.idempotencyKey, cost]
+    );
+    await client.query('COMMIT');
+    return {
+      ok: true,
+      ledgerId,
+      balanceAfter: Number(updated.rows[0].balance)
+    };
+  } catch (err) {
+    await client.query('ROLLBACK').catch(() => {});
+    throw err;
+  } finally {
+    client.release();
+  }
+}
+
+async function attachJobIdToLedger(ledgerId: string, jobId: string): Promise<void> {
+  if (!ledgerId || !jobId) return;
+  if (!pool) {
+    const row = memCreditLedger.get(ledgerId);
+    if (row) row.jobId = jobId;
+    return;
+  }
+  await pool.query(
+    `UPDATE qiza_animasi_credit_ledger SET job_id = $2, updated_at = NOW() WHERE id = $1`,
+    [ledgerId, jobId]
+  );
+}
+
+async function refundLedgerOnce(params: {
+  userId: string;
+  ledgerId?: string;
+  jobId?: string;
+  refId?: string;
+}): Promise<{ refunded: boolean; balanceAfter: number }> {
+  if (!pool) {
+    for (const row of memCreditLedger.values()) {
+      const matches =
+        (params.ledgerId && row.id === params.ledgerId) ||
+        (params.jobId && row.userId === params.userId && row.jobId === params.jobId);
+      if (matches) {
+        if (row.refunded) {
+          return { refunded: false, balanceAfter: memCreditAccounts.get(params.userId) ?? 0 };
+        }
+        row.refunded = true;
+        row.status = 'refunded';
+        const nextBal = (memCreditAccounts.get(params.userId) ?? 0) + row.cost;
+        memCreditAccounts.set(params.userId, nextBal);
+        return { refunded: row.cost > 0, balanceAfter: nextBal };
+      }
+    }
+    return { refunded: false, balanceAfter: memCreditAccounts.get(params.userId) ?? 0 };
+  }
+
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    const ledgerUpdate = params.ledgerId
+      ? await client.query(
+          `UPDATE qiza_animasi_credit_ledger
+           SET refunded = TRUE, status = 'refunded', ref_id = COALESCE($2, ref_id), updated_at = NOW()
+           WHERE id = $1 AND refunded = FALSE
+           RETURNING cost`,
+          [params.ledgerId, params.refId || null]
+        )
+      : await client.query(
+          `UPDATE qiza_animasi_credit_ledger
+           SET refunded = TRUE, status = 'refunded', ref_id = COALESCE($3, ref_id), updated_at = NOW()
+           WHERE user_id = $1 AND job_id = $2 AND refunded = FALSE
+           RETURNING cost`,
+          [params.userId, params.jobId || '', params.refId || null]
+        );
+
+    if (ledgerUpdate.rows.length === 0) {
+      const bal = await client.query(
+        `SELECT balance FROM qiza_animasi_credit_accounts WHERE user_id = $1`,
+        [params.userId]
+      );
+      await client.query('COMMIT');
+      return { refunded: false, balanceAfter: Number(bal.rows[0]?.balance ?? 0) };
+    }
+
+    const refundAmount = Number(ledgerUpdate.rows[0].cost || 0);
+    const accUpdate = await client.query(
+      `UPDATE qiza_animasi_credit_accounts
+       SET balance = balance + $2, updated_at = NOW()
+       WHERE user_id = $1
+       RETURNING balance`,
+      [params.userId, refundAmount]
+    );
+    await client.query('COMMIT');
+    return {
+      refunded: refundAmount > 0,
+      balanceAfter: Number(accUpdate.rows[0]?.balance ?? 0)
+    };
+  } catch (err) {
+    await client.query('ROLLBACK').catch(() => {});
+    throw err;
+  } finally {
+    client.release();
   }
 }
 
@@ -1132,6 +1649,40 @@ app.post('/api/studio/prompts/enhance', requireQizaSession, async (req: Request,
       ? enforceMaxPromptLength(`${rawIdea} — ${dnaGuide}`, 950)
       : enforceMaxPromptLength(rawIdea, 950);
 
+  const student = req.qizaSession!.student;
+  const enhanceCost = Math.max(0, Math.floor(CREDIT_COSTS.ENHANCE_STORYBOARD));
+  const idempotencyKey =
+    (typeof req.headers['idempotency-key'] === 'string' && req.headers['idempotency-key'].trim()) ||
+    crypto.randomUUID();
+
+  let deduction: Awaited<ReturnType<typeof deductCreditsAtomic>>;
+  try {
+    deduction = await deductCreditsAtomic({
+      userId: student.user_id,
+      initialCredits: student.credits,
+      cost: enhanceCost,
+      idempotencyKey
+    });
+  } catch (err: any) {
+    const sanitized = sanitizeStudioError({
+      route: 'POST /api/studio/prompts/enhance',
+      userId: student.user_id,
+      status: 500,
+      error: err
+    });
+    return res.status(sanitized.httpStatus).json(sanitized.body);
+  }
+
+  if (!deduction.ok) {
+    const sanitized = sanitizeStudioError({
+      route: 'POST /api/studio/prompts/enhance',
+      userId: student.user_id,
+      status: 402,
+      rawBody: `Insufficient credits for enhance: balance=${deduction.balanceAfter}, cost=${enhanceCost}`
+    });
+    return res.status(sanitized.httpStatus).json(sanitized.body);
+  }
+
   try {
     const upstream = await fetch(`${KEEPS_API_URL}/api/v1/prompts/enhance`, {
       method: 'POST',
@@ -1153,11 +1704,18 @@ app.post('/api/studio/prompts/enhance', requireQizaSession, async (req: Request,
     }
 
     if (!upstream.ok) {
-      return res.status(upstream.status).json(
-        parsed && Object.keys(parsed).length > 0
-          ? parsed
-          : { error: `Server mesin video mengembalikan respons non-JSON (HTTP ${upstream.status}).` }
-      );
+      const refund = await refundLedgerOnce({
+        userId: student.user_id,
+        ledgerId: deduction.ledgerId
+      }).catch(() => ({ refunded: false, balanceAfter: deduction.balanceAfter }));
+      const sanitized = sanitizeStudioError({
+        route: 'POST /api/studio/prompts/enhance',
+        userId: student.user_id,
+        status: upstream.status,
+        rawBody: parsed && Object.keys(parsed).length > 0 ? parsed : text,
+        refunded: refund.refunded
+      });
+      return res.status(sanitized.httpStatus).json(sanitized.body);
     }
 
     const sb = (parsed.storyboard && typeof parsed.storyboard === 'object'
@@ -1261,17 +1819,25 @@ app.post('/api/studio/prompts/enhance', requireQizaSession, async (req: Request,
         compiled_veo_prompt: compiledVeoPrompt
       },
       recommendedModel: rawRecModel,
+      balanceAfter: deduction.balanceAfter,
       meta: {
         ...(parsed.meta && typeof parsed.meta === 'object' ? parsed.meta : {}),
         production_mode: mode
       }
     });
   } catch (err: any) {
-    console.error('[Proxy Error] /api/studio/prompts/enhance:', err);
-    return res.status(502).json({
-      error: 'Mesin studio video (keeps-api) sedang tidak terjangkau. Pastikan layanan video aktif.',
-      details: err?.message
+    const refund = await refundLedgerOnce({
+      userId: student.user_id,
+      ledgerId: deduction.ledgerId
+    }).catch(() => ({ refunded: false, balanceAfter: deduction.balanceAfter }));
+    const sanitized = sanitizeStudioError({
+      route: 'POST /api/studio/prompts/enhance',
+      userId: student.user_id,
+      status: 502,
+      error: err,
+      refunded: refund.refunded
     });
+    return res.status(sanitized.httpStatus).json(sanitized.body);
   }
 });
 
@@ -1297,6 +1863,39 @@ app.post('/api/studio/episodes/storyboard', requireQizaSession, async (req: Requ
   const mood = String(req.body?.mood || storyDna.genre_mood);
   const recommendedModel = `veo-3.1-lite-8s-${aspectRatio}`;
   const episodeSeed = Math.floor(100000 + Math.random() * 900000);
+  const student = req.qizaSession!.student;
+  const episodeEnhanceCost = Math.max(0, Math.floor(CREDIT_COSTS.ENHANCE_STORYBOARD * sceneCount));
+  const idempotencyKey =
+    (typeof req.headers['idempotency-key'] === 'string' && req.headers['idempotency-key'].trim()) ||
+    crypto.randomUUID();
+
+  let deduction: Awaited<ReturnType<typeof deductCreditsAtomic>>;
+  try {
+    deduction = await deductCreditsAtomic({
+      userId: student.user_id,
+      initialCredits: student.credits,
+      cost: episodeEnhanceCost,
+      idempotencyKey
+    });
+  } catch (err: any) {
+    const sanitized = sanitizeStudioError({
+      route: 'POST /api/studio/episodes/storyboard',
+      userId: student.user_id,
+      status: 500,
+      error: err
+    });
+    return res.status(sanitized.httpStatus).json(sanitized.body);
+  }
+
+  if (!deduction.ok) {
+    const sanitized = sanitizeStudioError({
+      route: 'POST /api/studio/episodes/storyboard',
+      userId: student.user_id,
+      status: 402,
+      rawBody: `Insufficient credits for episode storyboard: balance=${deduction.balanceAfter}, cost=${episodeEnhanceCost}`
+    });
+    return res.status(sanitized.httpStatus).json(sanitized.body);
+  }
   const isSilentEpisode =
     storyDna.audio_mode === 'silent_foley' || storyDna.story_arc === 'silent_visual';
 
@@ -1418,23 +2017,33 @@ app.post('/api/studio/episodes/storyboard', requireQizaSession, async (req: Requ
         parsed = {};
       }
     } catch (err: any) {
-      const refId = `EP-${crypto.randomUUID().slice(0, 8).toUpperCase()}`;
-      console.error(`[Episode Storyboard] Upstream network error on scene ${sceneNumber} (${refId}):`, err?.message || err);
-      return res.status(502).json({
-        error: `Sutradara AI sedang tidak terjangkau saat menyusun Adegan ${sceneNumber}. Silakan coba lagi beberapa saat lagi. (Kode: ${refId})`,
-        code: 'EPISODE_STORYBOARD_FAILED',
-        refId
+      const refund = await refundLedgerOnce({
+        userId: student.user_id,
+        ledgerId: deduction.ledgerId
+      }).catch(() => ({ refunded: false, balanceAfter: deduction.balanceAfter }));
+      const sanitized = sanitizeStudioError({
+        route: 'POST /api/studio/episodes/storyboard',
+        userId: student.user_id,
+        status: 502,
+        error: err,
+        refunded: refund.refunded
       });
+      return res.status(sanitized.httpStatus).json(sanitized.body);
     }
 
     if (!upstreamRes.ok) {
-      const refId = `EP-${crypto.randomUUID().slice(0, 8).toUpperCase()}`;
-      console.error(`[Episode Storyboard] keeps-api HTTP ${upstreamRes.status} on scene ${sceneNumber} (${refId}):`, parsed);
-      return res.status(upstreamRes.status >= 400 && upstreamRes.status < 600 ? upstreamRes.status : 502).json({
-        error: `Gagal menyusun naskah Adegan ${sceneNumber} dari Sutradara AI. Tidak ada kredit video yang terpakai—silakan coba lagi. (Kode: ${refId})`,
-        code: 'EPISODE_STORYBOARD_FAILED',
-        refId
+      const refund = await refundLedgerOnce({
+        userId: student.user_id,
+        ledgerId: deduction.ledgerId
+      }).catch(() => ({ refunded: false, balanceAfter: deduction.balanceAfter }));
+      const sanitized = sanitizeStudioError({
+        route: 'POST /api/studio/episodes/storyboard',
+        userId: student.user_id,
+        status: upstreamRes.status,
+        rawBody: parsed,
+        refunded: refund.refunded
       });
+      return res.status(sanitized.httpStatus).json(sanitized.body);
     }
 
     const sb = (parsed.storyboard && typeof parsed.storyboard === 'object'
@@ -1442,6 +2051,10 @@ app.post('/api/studio/episodes/storyboard', requireQizaSession, async (req: Requ
       : parsed) as Record<string, any>;
 
     if (sb.safety_passed === false) {
+      await refundLedgerOnce({
+        userId: student.user_id,
+        ledgerId: deduction.ledgerId
+      }).catch(() => {});
       return res.json({
         title: String(sb.title || episodeTitle || 'Cerita Episode'),
         safety_passed: false,
@@ -1458,13 +2071,18 @@ app.post('/api/studio/episodes/storyboard', requireQizaSession, async (req: Requ
 
     const rawSceneAction = cleanProseFragment(sb.action_beat || sb.action);
     if (!rawSceneAction) {
-      const refId = `EP-${crypto.randomUUID().slice(0, 8).toUpperCase()}`;
-      console.error(`[Episode Storyboard] Empty action from LLM on scene ${sceneNumber} (${refId})`, sb);
-      return res.status(502).json({
-        error: `Sutradara AI tidak mengembalikan detail aksi untuk Adegan ${sceneNumber}. Silakan susun ulang naskah. (Kode: ${refId})`,
-        code: 'EPISODE_STORYBOARD_EMPTY',
-        refId
+      const refund = await refundLedgerOnce({
+        userId: student.user_id,
+        ledgerId: deduction.ledgerId
+      }).catch(() => ({ refunded: false, balanceAfter: deduction.balanceAfter }));
+      const sanitized = sanitizeStudioError({
+        route: 'POST /api/studio/episodes/storyboard',
+        userId: student.user_id,
+        status: 502,
+        rawBody: `Empty action from LLM on scene ${sceneNumber}`,
+        refunded: refund.refunded
       });
+      return res.status(sanitized.httpStatus).json(sanitized.body);
     }
 
     if (sb.character_bible !== undefined && sb.character_bible !== null) {
@@ -1624,12 +2242,14 @@ app.post('/api/studio/episodes/storyboard', requireQizaSession, async (req: Requ
     world_setting: worldVisualDna,
     recommendedModel,
     production_mode: 'episode',
+    balanceAfter: deduction.balanceAfter,
     scenes: generatedScenes
   });
 });
 
 app.post('/api/studio/jobs', requireQizaSession, async (req: Request, res: Response) => {
   if (!ensureKeepsConfigured(res)) return;
+  const student = req.qizaSession!.student;
   const body = req.body && typeof req.body === 'object' ? { ...req.body } : {};
   const rawModel = typeof body.model === 'string' && body.model.trim()
     ? body.model.trim()
@@ -1638,14 +2258,62 @@ app.post('/api/studio/jobs', requireQizaSession, async (req: Request, res: Respo
     .replace(/veo-3\.1-fast/g, 'veo-3.1-lite')
     .replace(/-[46]s-/g, '-8s-');
 
+  const promptText =
+    typeof body.prompt === 'string' && body.prompt.trim()
+      ? enforceMaxPromptLength(body.prompt.trim(), 1780)
+      : '';
+  if (!promptText) {
+    const sanitized = sanitizeStudioError({
+      route: 'POST /api/studio/jobs',
+      userId: student.user_id,
+      status: 400,
+      rawBody: 'Prompt tidak boleh kosong.'
+    });
+    return res.status(sanitized.httpStatus).json(sanitized.body);
+  }
+
+  // Server-authoritative cost (never trust client-sent cost/balance)
+  const renderCost = Math.max(0, Math.floor(CREDIT_COSTS.RENDER_VIDEO_8S));
+  const idempotencyKey =
+    (typeof req.headers['idempotency-key'] === 'string' && req.headers['idempotency-key'].trim()) ||
+    (typeof body.idempotencyKey === 'string' && body.idempotencyKey.trim()) ||
+    crypto.randomUUID();
+
+  let deduction: Awaited<ReturnType<typeof deductCreditsAtomic>>;
+  try {
+    deduction = await deductCreditsAtomic({
+      userId: student.user_id,
+      initialCredits: student.credits,
+      cost: renderCost,
+      idempotencyKey
+    });
+  } catch (err: any) {
+    const sanitized = sanitizeStudioError({
+      route: 'POST /api/studio/jobs',
+      userId: student.user_id,
+      status: 500,
+      error: err,
+      deductionStatus: 'deduction_failed'
+    });
+    return res.status(sanitized.httpStatus).json(sanitized.body);
+  }
+
+  if (!deduction.ok) {
+    const sanitized = sanitizeStudioError({
+      route: 'POST /api/studio/jobs',
+      userId: student.user_id,
+      status: 402,
+      rawBody: `Insufficient credits: balance=${deduction.balanceAfter}, cost=${renderCost}`,
+      refunded: false,
+      deductionStatus: 'rejected_insufficient_balance'
+    });
+    return res.status(sanitized.httpStatus).json(sanitized.body);
+  }
+
   const upstreamPayload: Record<string, unknown> = {
-    ...body,
+    prompt: promptText,
     model: normalizedModel
   };
-
-  if (typeof body.prompt === 'string' && body.prompt.trim()) {
-    upstreamPayload.prompt = enforceMaxPromptLength(body.prompt.trim(), 1780);
-  }
 
   if (Number.isInteger(Number(body.seed)) && Number(body.seed) > 0) {
     upstreamPayload.seed = Number(body.seed);
@@ -1660,44 +2328,235 @@ app.post('/api/studio/jobs', requireQizaSession, async (req: Request, res: Respo
     upstreamPayload.previousSceneVideoUrl = body.previousSceneVideoUrl.trim();
   }
 
-  await forwardJsonProxy(res, `${KEEPS_API_URL}/api/v1/jobs`, {
-    method: 'POST',
-    headers: buildKeepsHeaders({ 'Content-Type': 'application/json' }),
-    body: JSON.stringify(upstreamPayload)
-  });
+  try {
+    const upstream = await fetch(`${KEEPS_API_URL}/api/v1/jobs`, {
+      method: 'POST',
+      headers: buildKeepsHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify(upstreamPayload)
+    });
+
+    const text = await upstream.text();
+    let parsed: Record<string, any> = {};
+    try {
+      parsed = text ? JSON.parse(text) : {};
+    } catch {
+      parsed = {};
+    }
+
+    const rawJob = parsed?.job && typeof parsed.job === 'object' ? parsed.job : parsed?.data?.job || parsed;
+    const jobId = typeof rawJob?.id === 'string' ? rawJob.id : '';
+
+    if (!upstream.ok || !jobId) {
+      const refund = await refundLedgerOnce({
+        userId: student.user_id,
+        ledgerId: deduction.ledgerId
+      }).catch(() => ({ refunded: false, balanceAfter: deduction.balanceAfter }));
+      const sanitized = sanitizeStudioError({
+        route: 'POST /api/studio/jobs',
+        userId: student.user_id,
+        jobId: jobId || undefined,
+        status: !upstream.ok ? upstream.status : 502,
+        rawBody: parsed && Object.keys(parsed).length > 0 ? parsed : text || 'Missing job id',
+        refunded: refund.refunded,
+        deductionStatus: refund.refunded ? 'refunded' : 'no_charge_or_already_refunded'
+      });
+      return res.status(sanitized.httpStatus).json(sanitized.body);
+    }
+
+    await attachJobIdToLedger(deduction.ledgerId, jobId).catch(() => {});
+
+    return res.status(upstream.status).json({
+      ...parsed,
+      balanceAfter: deduction.balanceAfter
+    });
+  } catch (err: any) {
+    const refund = await refundLedgerOnce({
+      userId: student.user_id,
+      ledgerId: deduction.ledgerId
+    }).catch(() => ({ refunded: false, balanceAfter: deduction.balanceAfter }));
+    const sanitized = sanitizeStudioError({
+      route: 'POST /api/studio/jobs',
+      userId: student.user_id,
+      status: 502,
+      error: err,
+      refunded: refund.refunded,
+      deductionStatus: refund.refunded ? 'refunded' : 'no_charge_or_already_refunded'
+    });
+    return res.status(sanitized.httpStatus).json(sanitized.body);
+  }
 });
 
 app.get('/api/studio/jobs/:id', requireQizaSession, async (req: Request, res: Response) => {
   if (!ensureKeepsConfigured(res)) return;
-  const id = encodeURIComponent(String(req.params.id));
-  await forwardJsonProxy(res, `${KEEPS_API_URL}/api/v1/jobs/${id}`, {
-    method: 'GET',
-    headers: buildKeepsHeaders()
-  });
+  const student = req.qizaSession!.student;
+  const rawJobId = String(req.params.id);
+  const id = encodeURIComponent(rawJobId);
+
+  try {
+    const upstream = await fetch(`${KEEPS_API_URL}/api/v1/jobs/${id}`, {
+      method: 'GET',
+      headers: buildKeepsHeaders()
+    });
+    const text = await upstream.text();
+    let parsed: Record<string, any> = {};
+    try {
+      parsed = text ? JSON.parse(text) : {};
+    } catch {
+      parsed = {};
+    }
+
+    if (!upstream.ok) {
+      const shouldRefund = upstream.status >= 500 || upstream.status === 404;
+      const refund = shouldRefund
+        ? await refundLedgerOnce({ userId: student.user_id, jobId: rawJobId }).catch(() => ({
+            refunded: false,
+            balanceAfter: student.credits
+          }))
+        : { refunded: false, balanceAfter: student.credits };
+      const sanitized = sanitizeStudioError({
+        route: 'GET /api/studio/jobs/:id',
+        userId: student.user_id,
+        jobId: rawJobId,
+        status: upstream.status,
+        rawBody: parsed && Object.keys(parsed).length > 0 ? parsed : text,
+        refunded: refund.refunded
+      });
+      return res.status(sanitized.httpStatus).json(sanitized.body);
+    }
+
+    const jobObj =
+      parsed?.job && typeof parsed.job === 'object'
+        ? parsed.job
+        : parsed?.data?.job && typeof parsed.data.job === 'object'
+        ? parsed.data.job
+        : parsed;
+
+    const statusStr = String(jobObj?.status || '').toLowerCase();
+    if (statusStr === 'failed' || statusStr === 'error') {
+      const refund = await refundLedgerOnce({
+        userId: student.user_id,
+        jobId: rawJobId
+      }).catch(() => ({ refunded: false, balanceAfter: student.credits }));
+      const sanitized = sanitizeStudioError({
+        route: 'GET /api/studio/jobs/:id',
+        userId: student.user_id,
+        jobId: rawJobId,
+        status: 502,
+        rawBody: jobObj?.error || parsed?.error || 'Job failed',
+        refunded: refund.refunded,
+        deductionStatus: refund.refunded ? 'refunded' : 'already_refunded_or_zero'
+      });
+
+      return res.json({
+        job: {
+          ...jobObj,
+          id: jobObj?.id || rawJobId,
+          status: 'failed',
+          error: sanitized.body.error,
+          refId: sanitized.body.refId,
+          refunded: sanitized.body.refunded,
+          balanceAfter: refund.balanceAfter
+        }
+      });
+    }
+
+    return res.status(upstream.status).json(parsed);
+  } catch (err: any) {
+    const sanitized = sanitizeStudioError({
+      route: 'GET /api/studio/jobs/:id',
+      userId: student.user_id,
+      jobId: rawJobId,
+      status: 502,
+      error: err
+    });
+    return res.status(sanitized.httpStatus).json(sanitized.body);
+  }
 });
 
 app.delete('/api/studio/jobs/:id', requireQizaSession, async (req: Request, res: Response) => {
   if (!ensureKeepsConfigured(res)) return;
   const id = encodeURIComponent(String(req.params.id));
-  await forwardJsonProxy(res, `${KEEPS_API_URL}/api/v1/jobs/${id}`, {
-    method: 'DELETE',
-    headers: buildKeepsHeaders()
-  });
+  await forwardJsonProxy(
+    res,
+    `${KEEPS_API_URL}/api/v1/jobs/${id}`,
+    {
+      method: 'DELETE',
+      headers: buildKeepsHeaders()
+    },
+    { route: 'DELETE /api/studio/jobs/:id', userId: req.qizaSession?.student.user_id, jobId: String(req.params.id) }
+  );
 });
 
 app.post('/api/studio/videos/merge', requireQizaSession, async (req: Request, res: Response) => {
   if (!ensureKeepsConfigured(res)) return;
+  const student = req.qizaSession!.student;
   const fileNames = Array.isArray(req.body?.fileNames) ? req.body.fileNames : [];
   if (fileNames.length < 2) {
     return res.status(400).json({
       error: 'Pilih minimal 2 video adegan untuk digabungkan menjadi 1 film.'
     });
   }
-  await forwardJsonProxy(res, `${KEEPS_API_URL}/api/v1/videos/merge`, {
-    method: 'POST',
-    headers: buildKeepsHeaders({ 'Content-Type': 'application/json' }),
-    body: JSON.stringify({ fileNames })
+  const mergeCost = Math.max(0, Math.floor(CREDIT_COSTS.MERGE_SCENES));
+  const idempotencyKey =
+    (typeof req.headers['idempotency-key'] === 'string' && req.headers['idempotency-key'].trim()) ||
+    crypto.randomUUID();
+  const deduction = await deductCreditsAtomic({
+    userId: student.user_id,
+    initialCredits: student.credits,
+    cost: mergeCost,
+    idempotencyKey
   });
+  if (!deduction.ok) {
+    const sanitized = sanitizeStudioError({
+      route: 'POST /api/studio/videos/merge',
+      userId: student.user_id,
+      status: 402,
+      rawBody: `Insufficient credits for merge: balance=${deduction.balanceAfter}, cost=${mergeCost}`
+    });
+    return res.status(sanitized.httpStatus).json(sanitized.body);
+  }
+  try {
+    const upstream = await fetch(`${KEEPS_API_URL}/api/v1/videos/merge`, {
+      method: 'POST',
+      headers: buildKeepsHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify({ fileNames })
+    });
+    const text = await upstream.text();
+    let parsed: Record<string, any> = {};
+    try {
+      parsed = text ? JSON.parse(text) : {};
+    } catch {
+      parsed = {};
+    }
+    if (!upstream.ok) {
+      const refund = await refundLedgerOnce({
+        userId: student.user_id,
+        ledgerId: deduction.ledgerId
+      }).catch(() => ({ refunded: false, balanceAfter: deduction.balanceAfter }));
+      const sanitized = sanitizeStudioError({
+        route: 'POST /api/studio/videos/merge',
+        userId: student.user_id,
+        status: upstream.status,
+        rawBody: parsed && Object.keys(parsed).length > 0 ? parsed : text,
+        refunded: refund.refunded
+      });
+      return res.status(sanitized.httpStatus).json(sanitized.body);
+    }
+    return res.status(upstream.status).json({ ...parsed, balanceAfter: deduction.balanceAfter });
+  } catch (err: any) {
+    const refund = await refundLedgerOnce({
+      userId: student.user_id,
+      ledgerId: deduction.ledgerId
+    }).catch(() => ({ refunded: false, balanceAfter: deduction.balanceAfter }));
+    const sanitized = sanitizeStudioError({
+      route: 'POST /api/studio/videos/merge',
+      userId: student.user_id,
+      status: 502,
+      error: err,
+      refunded: refund.refunded
+    });
+    return res.status(sanitized.httpStatus).json(sanitized.body);
+  }
 });
 
 app.get('/api/studio/videos/:filename', requireQizaSession, async (req: Request, res: Response) => {
