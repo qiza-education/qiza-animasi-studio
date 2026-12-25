@@ -6,6 +6,7 @@
  */
 
 import React, { useEffect, useState } from 'react';
+import { AdminVideoLibrary } from './components/AdminVideoLibrary';
 import { AnimationWizard } from './components/AnimationWizard';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { MyProjectsGallery } from './components/MyProjectsGallery';
@@ -31,7 +32,7 @@ export default function App() {
   const [isCheckingAuth, setIsCheckingAuth] = useState(true);
   const [authError, setAuthError] = useState('');
 
-  const [activeTab, setActiveTab] = useState<'wizard' | 'gallery'>('wizard');
+  const [activeTab, setActiveTab] = useState<'wizard' | 'gallery' | 'admin'>('wizard');
   const [wizardResetKey, setWizardResetKey] = useState(0);
 
   // Active Project / Scene Continuity State
@@ -228,6 +229,7 @@ export default function App() {
         {activeTab === 'wizard' ? (
           <AnimationWizard
             key={wizardResetKey}
+            studentId={student.user_id}
             studentCredits={student.credits}
             isUnlimitedCredits={Boolean(student.isUnlimited)}
             onCreditsChange={(nextBalance) =>
@@ -262,6 +264,9 @@ export default function App() {
             onStartNewProject={handleStartNewProject}
             onSessionExpired={handleSessionExpired}
           />
+        )}
+        {activeTab === 'admin' && student.isAdmin && (
+          <AdminVideoLibrary onSessionExpired={handleSessionExpired} />
         )}
       </main>
 

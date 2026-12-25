@@ -441,7 +441,13 @@ export const EpisodeDirectorRender: React.FC<EpisodeDirectorRenderProps> = ({
             seed: episodeSeed,
             sceneIndex: i,
             anchorSceneVideoUrl,
-            previousSceneVideoUrl
+            previousSceneVideoUrl,
+            projectId: activeProjectId,
+            jobType: 'episode_scene',
+            idea,
+            title: `${episodeTitle || activeProjectTitle || 'Episode'} — ${current.actLabel}`,
+            style,
+            aspectRatio
           });
           createdJob = res.job;
           if (typeof createdJob.balanceAfter === 'number') {

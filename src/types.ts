@@ -67,11 +67,13 @@ export interface QizaStudent {
   plan?: string;
   credits: number;
   isUnlimited?: boolean;
+  isAdmin?: boolean;
 }
 
 export interface SsoStatusResponse {
   authenticated: boolean;
   student?: QizaStudent;
+  isAdmin?: boolean;
   sessionToken?: string;
   devBypass?: boolean;
   code?: string;
@@ -236,6 +238,48 @@ export interface AnimationProject {
   credits_spent: number;
   created_at: string;
   updated_at: string;
+}
+
+export interface PersistedStudioJob {
+  job_id: string;
+  creator_id: string;
+  project_id?: string | null;
+  scene_index?: number | null;
+  job_type: 'single' | 'episode_scene' | 'merge';
+  status: 'queued' | 'processing' | 'completed' | 'failed';
+  idea?: string | null;
+  title?: string | null;
+  style?: string | null;
+  aspect_ratio?: string | null;
+  video_url?: string | null;
+  error_user?: string | null;
+  ref_id?: string | null;
+  refunded?: boolean;
+  delivered_to_project?: boolean;
+  created_at: string;
+  updated_at: string;
+  completed_at?: string | null;
+}
+
+export interface AdminVideoItem {
+  id: string;
+  job_id: string | null;
+  creator_id: string;
+  user_name: string;
+  title: string;
+  idea: string;
+  style: string;
+  aspect_ratio: string;
+  status: 'queued' | 'processing' | 'completed' | 'failed';
+  video_url: string | null;
+  created_at: string;
+  updated_at: string;
+  completed_at: string | null;
+  refunded: boolean;
+  credit_ledger_id: string | null;
+  ref_id: string | null;
+  error_internal: string | null;
+  source: 'jobs' | 'projects';
 }
 
 export type VoicePreviewPreset =

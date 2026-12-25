@@ -52,6 +52,7 @@ import {
   AnimationProject,
   CharacterBible,
   EpisodeSceneCount,
+  PersistedStudioJob,
   ProductionMode,
   ProjectSceneRecord,
   Storyboard,
@@ -92,6 +93,7 @@ interface Step5DirectorRenderProps {
   activeProjectTitle: string;
   existingScenes: ProjectSceneRecord[];
   totalCreditsSpent: number;
+  resumedJob?: PersistedStudioJob | null;
   onBackToStep: (step: 1 | 4) => void;
   onProjectSaved: (project: AnimationProject) => void;
   onContinueNextScene: (nextBible: CharacterBible) => void;
@@ -128,6 +130,7 @@ export const Step5DirectorRender: React.FC<Step5DirectorRenderProps> = ({
   activeProjectTitle,
   existingScenes,
   totalCreditsSpent,
+  resumedJob,
   onBackToStep,
   onProjectSaved,
   onContinueNextScene,
@@ -173,7 +176,16 @@ export const Step5DirectorRender: React.FC<Step5DirectorRenderProps> = ({
   );
 
   const [isStartingJob, setIsStartingJob] = useState(false);
-  const [job, setJob] = useState<StudioJob | null>(null);
+  const [job, setJob] = useState<StudioJob | null>(() =>
+    resumedJob
+      ? {
+          id: resumedJob.job_id,
+          status: resumedJob.status,
+          progress: resumedJob.status === 'processing' ? 40 : 10,
+          result: resumedJob.video_url ? { videoPath: resumedJob.video_url } : undefined
+        }
+      : null
+  );
   const [jobError, setJobError] = useState('');
   const [isCancelling, setIsCancelling] = useState(false);
   const [elapsedSeconds, setElapsedSeconds] = useState(0);
@@ -474,7 +486,15 @@ export const Step5DirectorRender: React.FC<Step5DirectorRenderProps> = ({
         .replace(/-[46]s-/g, '-8s-');
       const { job: createdJob } = await createStudioJob(
         promptToSend,
-        modelToSend
+        modelToSend,
+        {
+          projectId: activeProjectId,
+          jobType: 'single',
+          idea,
+          title: storyboard?.title || activeProjectTitle || idea.slice(0, 60),
+          style,
+          aspectRatio
+        }
       );
       if (typeof createdJob.balanceAfter === 'number') {
         onCreditsChange?.(createdJob.balanceAfter);

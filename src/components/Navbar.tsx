@@ -6,14 +6,14 @@
  */
 
 import React from 'react';
-import { Clapperboard, Coins, FolderHeart, LogOut, Sparkles } from 'lucide-react';
+import { Clapperboard, Coins, FolderHeart, LogOut, ShieldCheck, Sparkles } from 'lucide-react';
 import { formatStudentBalance } from '../config/credits';
 import { QizaStudent } from '../types';
 
 interface NavbarProps {
   student: QizaStudent;
-  activeTab: 'wizard' | 'gallery';
-  onChangeTab: (tab: 'wizard' | 'gallery') => void;
+  activeTab: 'wizard' | 'gallery' | 'admin';
+  onChangeTab: (tab: 'wizard' | 'gallery' | 'admin') => void;
   onLogout: () => void;
   projectsCount: number;
 }
@@ -66,6 +66,21 @@ export const Navbar: React.FC<NavbarProps> = ({
               <FolderHeart className="w-4 h-4 text-rose-500" />
               <span>Karyaku ({projectsCount})</span>
             </button>
+
+            {student.isAdmin && (
+              <button
+                type="button"
+                onClick={() => onChangeTab('admin')}
+                className={`py-2 border-b-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer flex items-center gap-1.5 ${
+                  activeTab === 'admin'
+                    ? 'border-indigo-600 text-indigo-950'
+                    : 'border-transparent text-slate-500 hover:text-indigo-700'
+                }`}
+              >
+                <ShieldCheck className="w-4 h-4 text-indigo-600" />
+                <span>Library Admin</span>
+              </button>
+            )}
           </nav>
 
           {/* Zone 3: Student Name (desktop), Credit Badge & Logout */}
@@ -101,7 +116,7 @@ export const Navbar: React.FC<NavbarProps> = ({
         aria-label="Navigasi Utama Mobile"
         className="md:hidden fixed bottom-0 inset-x-0 z-40 bg-white/95 backdrop-blur-md border-t border-amber-100 pb-[env(safe-area-inset-bottom)] shadow-[0_-4px_16px_rgba(15,23,42,0.06)]"
       >
-        <div className="grid grid-cols-2 gap-2 px-3 py-1.5">
+        <div className={`grid ${student.isAdmin ? 'grid-cols-3' : 'grid-cols-2'} gap-2 px-3 py-1.5`}>
           <button
             type="button"
             onClick={() => onChangeTab('wizard')}
@@ -127,6 +142,21 @@ export const Navbar: React.FC<NavbarProps> = ({
             <FolderHeart className="w-4 h-4 shrink-0" />
             <span>Karyaku ({projectsCount})</span>
           </button>
+
+          {student.isAdmin && (
+            <button
+              type="button"
+              onClick={() => onChangeTab('admin')}
+              className={`min-h-[44px] rounded-2xl text-xs font-extrabold transition-all flex items-center justify-center gap-2 cursor-pointer ${
+                activeTab === 'admin'
+                  ? 'bg-indigo-600 text-white shadow-sm'
+                  : 'text-slate-600 hover:bg-slate-100'
+              }`}
+            >
+              <ShieldCheck className="w-4 h-4 shrink-0" />
+              <span>Admin</span>
+            </button>
+          )}
         </div>
       </nav>
     </>

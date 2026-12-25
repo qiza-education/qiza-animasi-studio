@@ -52,6 +52,7 @@ export interface QizaStudentProfile {
   plan?: string;
   credits: number;
   isUnlimited?: boolean;
+  isAdmin?: boolean;
 }
 
 function parseCsvEnvSet(rawValue: string | undefined, lowercase = false): Set<string> {
@@ -184,8 +185,57 @@ async function initializeDatabase(): Promise<void> {
       );
       CREATE INDEX IF NOT EXISTS idx_qiza_animasi_ledger_job
         ON qiza_animasi_credit_ledger(user_id, job_id);
+
+      CREATE TABLE IF NOT EXISTS qiza_animasi_jobs (
+        job_id TEXT PRIMARY KEY,
+        creator_id TEXT NOT NULL,
+        user_name TEXT,
+        project_id UUID,
+        scene_index INTEGER,
+        job_type TEXT NOT NULL DEFAULT 'single',
+        status TEXT NOT NULL DEFAULT 'queued',
+        idea TEXT,
+        title TEXT,
+        style TEXT,
+        aspect_ratio TEXT,
+        prompt TEXT,
+        video_url TEXT,
+        thumbnail_url TEXT,
+        error_user TEXT,
+        error_internal TEXT,
+        ref_id TEXT,
+        credit_ledger_id TEXT,
+        refunded BOOLEAN NOT NULL DEFAULT FALSE,
+        delivered_to_project BOOLEAN NOT NULL DEFAULT FALSE,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        completed_at TIMESTAMPTZ
+      );
+      CREATE INDEX IF NOT EXISTS idx_qiza_animasi_jobs_creator
+        ON qiza_animasi_jobs(creator_id, created_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_qiza_animasi_jobs_status
+        ON qiza_animasi_jobs(status, updated_at ASC);
+
+      CREATE TABLE IF NOT EXISTS qiza_animasi_error_logs (
+        id UUID PRIMARY KEY,
+        ref_id TEXT NOT NULL,
+        source TEXT NOT NULL,
+        route TEXT,
+        step TEXT,
+        creator_id TEXT,
+        user_name TEXT,
+        job_id TEXT,
+        http_status INTEGER,
+        code TEXT,
+        error_user TEXT,
+        error_internal TEXT,
+        deduction_status TEXT,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      );
+      CREATE INDEX IF NOT EXISTS idx_qiza_animasi_error_logs_created
+        ON qiza_animasi_error_logs(created_at DESC);
     `);
-    console.log('[DB] Tabel qiza_animasi_projects siap di Neon PostgreSQL.');
+    console.log('[DB] Tabel qiza_animasi_projects, jobs & error_logs siap di Neon PostgreSQL.');
   } catch (err) {
     console.error('[DB] Gagal inisialisasi tabel PostgreSQL:', err);
   } finally {
@@ -467,10 +517,12 @@ app.post('/api/sso/validate', async (req: Request, res: Response) => {
       () => student.credits
     );
     const isUnlimited = hasUnlimitedCredits(student);
+    const isAdmin = hasAdminAccess(student, req);
 
     return res.json({
       authenticated: true,
-      student: { ...student, credits: liveBalance, isUnlimited },
+      student: { ...student, credits: liveBalance, isUnlimited, isAdmin },
+      isAdmin,
       sessionToken: signedSession
     });
   } catch (err: any) {
@@ -490,12 +542,15 @@ app.get('/api/sso/me', async (req: Request, res: Response) => {
       session.student.user_id,
       session.student.credits
     ).catch(() => session.student.credits);
+    const isAdmin = hasAdminAccess(session.student, req);
     return res.json({
       authenticated: true,
+      isAdmin,
       student: {
         ...session.student,
         credits: liveBalance,
-        isUnlimited: hasUnlimitedCredits(session.student)
+        isUnlimited: hasUnlimitedCredits(session.student),
+        isAdmin
       }
     });
   }
@@ -550,12 +605,28 @@ app.get('/api/credits/balance', requireQizaSession, async (req: Request, res: Re
   });
 });
 
-function isAdminRequest(req: Request): boolean {
+export function hasAdminAccess(
+  user?: (Partial<QizaStudentProfile> & { id?: string }) | null,
+  req?: Request
+): boolean {
   const adminKey = (process.env.ADMIN_DIAGNOSTIC_KEY || '').trim();
-  const headerKey = String(req.headers['x-admin-key'] || '').trim();
-  const isAdminPlan =
-    String(req.qizaSession?.student?.plan || '').toLowerCase() === 'admin';
-  return Boolean((adminKey && headerKey && headerKey === adminKey) || isAdminPlan);
+  const headerKey = req ? String(req.headers['x-admin-key'] || '').trim() : '';
+  if (adminKey && headerKey && headerKey === adminKey) {
+    return true;
+  }
+  if (String(user?.plan || '').trim().toLowerCase() === 'admin') {
+    return true;
+  }
+  const adminUserIds = parseCsvEnvSet(process.env.ADMIN_USER_IDS, false);
+  const uid = String(user?.user_id || user?.id || '').trim();
+  if (uid && adminUserIds.has(uid)) {
+    return true;
+  }
+  return false;
+}
+
+function isAdminRequest(req: Request): boolean {
+  return hasAdminAccess(req.qizaSession?.student, req);
 }
 
 app.get('/api/admin/diagnostics', requireQizaSession, (req: Request, res: Response) => {
@@ -659,6 +730,349 @@ app.post('/api/admin/credits/adjust', requireQizaSession, async (req: Request, r
   }
 });
 
+function requireAdminAuth(req: Request, res: Response, next: NextFunction): void {
+  const adminKey = (process.env.ADMIN_DIAGNOSTIC_KEY || '').trim();
+  const headerKey = String(req.headers['x-admin-key'] || '').trim();
+  if (adminKey && headerKey && headerKey === adminKey) {
+    next();
+    return;
+  }
+  const session = extractSessionFromRequest(req);
+  if (!session) {
+    res.status(401).json({ error: 'Sesi atau kunci admin tidak valid.' });
+    return;
+  }
+  req.qizaSession = session;
+  if (!hasAdminAccess(session.student, req)) {
+    res.status(403).json({ error: 'Akses ditolak. Khusus admin.' });
+    return;
+  }
+  next();
+}
+
+function normalizeAdminStyleLabel(rawStyle?: string | null): string {
+  const s = String(rawStyle || '').trim();
+  const lower = s.toLowerCase();
+  if (
+    lower === 'lego' ||
+    lower === 'toy brick world' ||
+    lower === 'toyblocks' ||
+    lower === 'toy_brick' ||
+    lower === 'dunia balok'
+  ) {
+    return 'Lego';
+  }
+  if (lower === 'roblox') return 'Roblox';
+  if (lower === 'minecraft') return 'Minecraft';
+  return s || 'Kartun 3D';
+}
+
+app.get('/api/admin/videos', requireAdminAuth, async (req: Request, res: Response) => {
+  const statusFilter = String(req.query.status || '').trim().toLowerCase();
+  const searchFilter = String(req.query.search || req.query.user_id || '').trim().toLowerCase();
+  const styleFilter = String(req.query.style || '').trim().toLowerCase();
+
+  try {
+    let jobRows: PersistedJobRecord[] = [];
+    let projectRows: any[] = [];
+
+    if (!pool) {
+      jobRows = Array.from(memJobsMap.values());
+      projectRows = Array.from(memProjectsMap.values());
+    } else {
+      const [jobsRes, projectsRes] = await Promise.all([
+        pool.query(`SELECT * FROM qiza_animasi_jobs ORDER BY created_at DESC LIMIT 200`),
+        pool.query(`SELECT id, user_id, title, scenes, created_at, updated_at FROM qiza_animasi_projects ORDER BY updated_at DESC LIMIT 200`)
+      ]);
+      jobRows = jobsRes.rows as PersistedJobRecord[];
+      projectRows = projectsRes.rows;
+    }
+
+    const items: any[] = [];
+    const seenVideoUrls = new Set<string>();
+    const seenJobIds = new Set<string>();
+
+    for (const j of jobRows) {
+      if (j.job_id) seenJobIds.add(j.job_id);
+      if (j.video_url) seenVideoUrls.add(j.video_url);
+      items.push({
+        id: j.job_id,
+        job_id: j.job_id,
+        creator_id: j.creator_id,
+        user_name: j.user_name || j.creator_id,
+        title: j.title || (j.idea ? j.idea.slice(0, 60) : 'Animasi Qiza'),
+        idea: j.idea || '',
+        style: normalizeAdminStyleLabel(j.style),
+        aspect_ratio: j.aspect_ratio || 'landscape',
+        status: j.status,
+        video_url: j.video_url || null,
+        created_at: j.created_at,
+        updated_at: j.updated_at,
+        completed_at: j.completed_at || null,
+        refunded: Boolean(j.refunded),
+        credit_ledger_id: j.credit_ledger_id || null,
+        ref_id: j.ref_id || null,
+        error_internal: j.error_internal || null,
+        source: 'jobs'
+      });
+    }
+
+    for (const p of projectRows) {
+      const scenes = Array.isArray(p.scenes) ? p.scenes : [];
+      for (const sc of scenes) {
+        const videoUrl = typeof sc?.videoPath === 'string' ? sc.videoPath.trim() : '';
+        if (!videoUrl || seenVideoUrls.has(videoUrl)) continue;
+        seenVideoUrls.add(videoUrl);
+        const fileId = sc?.videoFileName || videoUrl.split('/').pop() || `${p.id}-${sc?.sceneNumber || 1}`;
+        items.push({
+          id: `proj:${p.id}:${fileId}`,
+          job_id: null,
+          creator_id: p.user_id,
+          user_name: p.user_id,
+          title: sc?.title || p.title || 'Proyek Tersimpan',
+          idea: sc?.idea || '',
+          style: normalizeAdminStyleLabel(sc?.style),
+          aspect_ratio: sc?.aspectRatio || 'landscape',
+          status: 'completed',
+          video_url: videoUrl,
+          created_at: sc?.createdAt || p.created_at,
+          updated_at: p.updated_at,
+          completed_at: sc?.createdAt || p.updated_at,
+          refunded: false,
+          credit_ledger_id: null,
+          ref_id: null,
+          error_internal: null,
+          source: 'projects'
+        });
+      }
+    }
+
+    const filtered = items
+      .filter((item) => {
+        if (statusFilter && statusFilter !== 'all' && String(item.status).toLowerCase() !== statusFilter) {
+          return false;
+        }
+        if (styleFilter && styleFilter !== 'all' && String(item.style).toLowerCase() !== styleFilter) {
+          return false;
+        }
+        if (searchFilter) {
+          const hay = `${item.creator_id} ${item.user_name} ${item.title} ${item.idea} ${item.job_id || ''}`.toLowerCase();
+          if (!hay.includes(searchFilter)) return false;
+        }
+        return true;
+      })
+      .sort((a, b) => String(b.created_at || '').localeCompare(String(a.created_at || '')));
+
+    return res.json({ videos: filtered.slice(0, 150) });
+  } catch (err: any) {
+    console.error('[Admin Videos] Error:', err);
+    return res.status(500).json({ error: 'Gagal memuat library video admin.' });
+  }
+});
+
+app.get('/api/admin/videos/:id/download', requireAdminAuth, async (req: Request, res: Response) => {
+  if (!ensureKeepsConfigured(res)) return;
+  const targetId = String(req.params.id || '').trim();
+  if (!targetId) {
+    return res.status(400).json({ error: 'ID video wajib diisi.' });
+  }
+
+  let resolvedVideoUrl: string | null = null;
+  let downloadTitle = 'qiza-animasi';
+
+  if (targetId.startsWith('proj:')) {
+    const parts = targetId.split(':');
+    const projectId = parts[1];
+    const fileKey = parts.slice(2).join(':');
+    let proj: any = null;
+    if (!pool) {
+      proj = memProjectsMap.get(projectId) || null;
+    } else if (isValidUuid(projectId)) {
+      const pRes = await pool.query(`SELECT title, scenes FROM qiza_animasi_projects WHERE id = $1`, [projectId]);
+      proj = pRes.rows[0] || null;
+    }
+    const scenes = Array.isArray(proj?.scenes) ? proj.scenes : [];
+    const matched = scenes.find(
+      (s: any) =>
+        s &&
+        (s.videoFileName === fileKey ||
+          (typeof s.videoPath === 'string' && s.videoPath.endsWith(`/${fileKey}`)))
+    );
+    if (matched?.videoPath) {
+      resolvedVideoUrl = String(matched.videoPath).trim();
+      downloadTitle = String(matched.title || proj?.title || 'qiza-animasi');
+    }
+  } else {
+    const job = await getPersistedJobById(targetId).catch(() => null);
+    if (job?.video_url) {
+      resolvedVideoUrl = job.video_url;
+      downloadTitle = job.title || `qiza-${job.job_id}`;
+    }
+  }
+
+  if (!resolvedVideoUrl) {
+    return res.status(404).json({ error: 'Video tidak ditemukan di database.' });
+  }
+
+  // Strictly validate relative studio path (prevent SSRF to arbitrary external hosts)
+  const fileName = resolvedVideoUrl.split('/').pop()?.split('?')[0] || '';
+  if (!resolvedVideoUrl.startsWith('/api/v1/videos/') || !fileName) {
+    return res.status(400).json({ error: 'Path video di database tidak valid.' });
+  }
+
+  try {
+    const upstream = await fetch(`${KEEPS_API_URL}/api/v1/videos/${encodeURIComponent(fileName)}`, {
+      method: 'GET',
+      headers: buildKeepsHeaders()
+    });
+    if (!upstream.ok) {
+      return res.status(upstream.status).json({ error: 'File video belum tersedia di server studio.' });
+    }
+    const safeSlug =
+      downloadTitle
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, '-')
+        .replace(/^-+|-+$/g, '') || 'qiza-animasi';
+    res.setHeader('Content-Type', upstream.headers.get('content-type') || 'video/mp4');
+    res.setHeader('Content-Disposition', `attachment; filename="${safeSlug}.mp4"`);
+    if (upstream.body) {
+      const nodeStream = Readable.fromWeb(upstream.body as unknown as NodeWebReadableStream);
+      nodeStream.pipe(res);
+    } else {
+      res.end();
+    }
+  } catch (err: any) {
+    return res.status(502).json({ error: 'Gagal mengunduh file video dari studio.' });
+  }
+});
+
+app.get('/api/admin/bot/summary', requireAdminAuth, async (_req: Request, res: Response) => {
+  try {
+    const todayPrefix = new Date().toISOString().slice(0, 10);
+    const dayAgoIso = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString();
+
+    if (!pool) {
+      const jobs = Array.from(memJobsMap.values());
+      return res.json({
+        queued: jobs.filter((j) => j.status === 'queued').length,
+        processing: jobs.filter((j) => j.status === 'processing').length,
+        completedTotal: jobs.filter((j) => j.status === 'completed').length,
+        completedToday: jobs.filter(
+          (j) => j.status === 'completed' && String(j.completed_at || j.updated_at).startsWith(todayPrefix)
+        ).length,
+        failedToday: jobs.filter(
+          (j) => j.status === 'failed' && String(j.updated_at).startsWith(todayPrefix)
+        ).length,
+        totalProjects: memProjectsMap.size,
+        recentErrors24h: memErrorLogs.filter((e) => e.created_at >= dayAgoIso).length,
+        uptimeSeconds: Math.floor(process.uptime())
+      });
+    }
+
+    const [jobsStats, projectsCount, errorsCount] = await Promise.all([
+      pool.query(`
+        SELECT
+          COUNT(*) FILTER (WHERE status = 'queued')::int AS queued,
+          COUNT(*) FILTER (WHERE status = 'processing')::int AS processing,
+          COUNT(*) FILTER (WHERE status = 'completed')::int AS completed_total,
+          COUNT(*) FILTER (WHERE status = 'completed' AND COALESCE(completed_at, updated_at) >= CURRENT_DATE)::int AS completed_today,
+          COUNT(*) FILTER (WHERE status = 'failed' AND updated_at >= CURRENT_DATE)::int AS failed_today
+        FROM qiza_animasi_jobs
+      `),
+      pool.query(`SELECT COUNT(*)::int AS total FROM qiza_animasi_projects`),
+      pool.query(
+        `SELECT COUNT(*)::int AS total FROM qiza_animasi_error_logs WHERE created_at >= NOW() - INTERVAL '24 hours'`
+      )
+    ]);
+
+    const row = jobsStats.rows[0] || {};
+    return res.json({
+      queued: Number(row.queued || 0),
+      processing: Number(row.processing || 0),
+      completedTotal: Number(row.completed_total || 0),
+      completedToday: Number(row.completed_today || 0),
+      failedToday: Number(row.failed_today || 0),
+      totalProjects: Number(projectsCount.rows[0]?.total || 0),
+      recentErrors24h: Number(errorsCount.rows[0]?.total || 0),
+      uptimeSeconds: Math.floor(process.uptime())
+    });
+  } catch (err: any) {
+    return res.status(500).json({ error: 'Gagal mengambil ringkasan bot admin.' });
+  }
+});
+
+app.get('/api/admin/bot/errors', requireAdminAuth, async (req: Request, res: Response) => {
+  const rawLimit = Number(req.query.limit || 10);
+  const limit = Number.isFinite(rawLimit) ? Math.min(25, Math.max(1, Math.floor(rawLimit))) : 10;
+  try {
+    if (!pool) {
+      return res.json({ errors: memErrorLogs.slice(0, limit) });
+    }
+    const result = await pool.query(
+      `SELECT id, ref_id, source, route, step, creator_id, user_name, job_id, http_status, code, error_user, error_internal, deduction_status, created_at
+       FROM qiza_animasi_error_logs
+       ORDER BY created_at DESC
+       LIMIT $1`,
+      [limit]
+    );
+    return res.json({ errors: result.rows });
+  } catch (err: any) {
+    return res.status(500).json({ error: 'Gagal mengambil daftar error log.' });
+  }
+});
+
+app.get('/api/admin/bot/balance', requireAdminAuth, async (req: Request, res: Response) => {
+  const targetUserId = String(req.query.user_id || '').trim();
+  if (!targetUserId) {
+    return res.status(400).json({ error: 'Parameter user_id wajib diisi.' });
+  }
+  const isUnlimited = hasUnlimitedCredits({ user_id: targetUserId });
+  if (!pool) {
+    if (!memCreditAccounts.has(targetUserId) && !isUnlimited) {
+      return res.status(404).json({ error: 'Akun siswa tidak ditemukan.' });
+    }
+    const balance = memCreditAccounts.get(targetUserId) ?? 0;
+    const ledgerEntries = Array.from(memCreditLedger.values())
+      .filter((r) => r.userId === targetUserId)
+      .reverse();
+    return res.json({
+      user_id: targetUserId,
+      balance,
+      isUnlimited,
+      ledgerCount: ledgerEntries.length,
+      recentLedger: ledgerEntries.slice(0, 5)
+    });
+  }
+  const accRes = await pool.query(
+    `SELECT balance FROM qiza_animasi_credit_accounts WHERE user_id = $1`,
+    [targetUserId]
+  );
+  if (accRes.rows.length === 0 && !isUnlimited) {
+    return res.status(404).json({ error: 'Akun siswa tidak ditemukan.' });
+  }
+  const balance = Number(accRes.rows[0]?.balance ?? 0);
+  const [countRes, ledgerRes] = await Promise.all([
+    pool.query(`SELECT COUNT(*)::int AS total FROM qiza_animasi_credit_ledger WHERE user_id = $1`, [
+      targetUserId
+    ]),
+    pool.query(
+      `SELECT id, job_id, cost, status, refunded, ref_id, created_at
+       FROM qiza_animasi_credit_ledger
+       WHERE user_id = $1
+       ORDER BY created_at DESC
+       LIMIT 5`,
+      [targetUserId]
+    )
+  ]);
+  return res.json({
+    user_id: targetUserId,
+    balance,
+    isUnlimited,
+    ledgerCount: Number(countRes.rows[0]?.total || 0),
+    recentLedger: ledgerRes.rows
+  });
+});
+
 app.post('/api/sso/logout', (_req: Request, res: Response) => {
   clearSessionCookie(res);
   res.json({ ok: true });
@@ -753,18 +1167,209 @@ function scrubSensitiveText(input: unknown): string {
     .slice(0, 1000);
 }
 
+export interface PersistedJobRecord {
+  job_id: string;
+  creator_id: string;
+  user_name?: string | null;
+  project_id?: string | null;
+  scene_index?: number | null;
+  job_type: 'single' | 'episode_scene' | 'merge';
+  status: 'queued' | 'processing' | 'completed' | 'failed';
+  idea?: string | null;
+  title?: string | null;
+  style?: string | null;
+  aspect_ratio?: string | null;
+  prompt?: string | null;
+  video_url?: string | null;
+  thumbnail_url?: string | null;
+  error_user?: string | null;
+  error_internal?: string | null;
+  ref_id?: string | null;
+  credit_ledger_id?: string | null;
+  refunded: boolean;
+  delivered_to_project: boolean;
+  created_at: string;
+  updated_at: string;
+  completed_at?: string | null;
+}
+
+export interface PersistedErrorLogRecord {
+  id: string;
+  ref_id: string;
+  source: 'backend' | 'reconciler' | 'frontend';
+  route?: string | null;
+  step?: string | null;
+  creator_id?: string | null;
+  user_name?: string | null;
+  job_id?: string | null;
+  http_status?: number | null;
+  code?: string | null;
+  error_user?: string | null;
+  error_internal?: string | null;
+  deduction_status?: string | null;
+  created_at: string;
+}
+
+const memJobsMap = new Map<string, PersistedJobRecord>();
+const memErrorLogs: PersistedErrorLogRecord[] = [];
+const memProjectsMap = new Map<string, any>();
+
+const TELEGRAM_DEDUP_MAP = new Map<string, number>();
+let telegramBurstWindowStart = Date.now();
+let telegramBurstCount = 0;
+let telegramMissingWarned = false;
+
+function formatWibTimestamp(date = new Date()): string {
+  try {
+    return new Intl.DateTimeFormat('id-ID', {
+      timeZone: 'Asia/Jakarta',
+      dateStyle: 'short',
+      timeStyle: 'medium'
+    }).format(date) + ' WIB';
+  } catch {
+    return date.toISOString();
+  }
+}
+
+export interface TelegramAlertPayload {
+  refId: string;
+  source: 'backend' | 'reconciler' | 'frontend';
+  route?: string;
+  step?: string;
+  creatorId?: string;
+  userName?: string;
+  jobId?: string;
+  style?: string;
+  action?: string;
+  httpStatus?: number;
+  code?: string;
+  errorInternal: string;
+  deductionStatus?: string;
+  refunded?: boolean;
+}
+
+export async function sendAdminTelegramAlert(payload: TelegramAlertPayload): Promise<boolean> {
+  const botToken = (process.env.TELEGRAM_BOT_TOKEN || '').trim();
+  const chatId = (process.env.TELEGRAM_CHAT_ID || '').trim();
+  if (!botToken || !chatId) {
+    if (!telegramMissingWarned) {
+      telegramMissingWarned = true;
+      console.warn('[Telegram] TELEGRAM_BOT_TOKEN / TELEGRAM_CHAT_ID belum diset; alert Telegram dilewati.');
+    }
+    return false;
+  }
+
+  const now = Date.now();
+  const snippet = scrubSensitiveText(payload.errorInternal).slice(0, 120);
+  const dedupKey = `${payload.source}|${payload.code || ''}|${payload.creatorId || ''}|${snippet}`;
+  const lastSent = TELEGRAM_DEDUP_MAP.get(dedupKey);
+  if (lastSent && now - lastSent < 60_000) {
+    return false;
+  }
+
+  if (now - telegramBurstWindowStart >= 60_000) {
+    telegramBurstWindowStart = now;
+    telegramBurstCount = 0;
+  }
+  if (telegramBurstCount >= 12) {
+    return false;
+  }
+
+  TELEGRAM_DEDUP_MAP.set(dedupKey, now);
+  if (TELEGRAM_DEDUP_MAP.size > 300) {
+    for (const [k, ts] of TELEGRAM_DEDUP_MAP.entries()) {
+      if (now - ts > 120_000) TELEGRAM_DEDUP_MAP.delete(k);
+    }
+  }
+  telegramBurstCount += 1;
+
+  const lines = [
+    `[QIZA ANIMASI ALERT] ${payload.refId}`,
+    `Waktu: ${formatWibTimestamp()}`,
+    `Sumber: ${payload.source.toUpperCase()} | Status: ${payload.httpStatus ?? '-'} (${payload.code || 'ERROR'})`,
+    `Route/Step: ${payload.route || '-'}${payload.step ? ` / ${payload.step}` : ''}`,
+    `Creator: ${payload.userName || '-'} (${payload.creatorId || '-'})`,
+    `Job ID: ${payload.jobId || '-'}`,
+    payload.style || payload.action ? `Style/Action: ${payload.style || '-'} / ${payload.action || '-'}` : '',
+    `Kredit/Refund: ${payload.deductionStatus || '-'} (refunded=${Boolean(payload.refunded)})`,
+    `Detail: ${scrubSensitiveText(payload.errorInternal).slice(0, 1500)}`
+  ].filter(Boolean);
+
+  const text = lines.join('\n').slice(0, 4000);
+  const apiBase = (process.env.TELEGRAM_API_BASE || 'https://api.telegram.org').replace(/\/+$/, '');
+  try {
+    const res = await fetch(`${apiBase}/bot${botToken}/sendMessage`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        chat_id: chatId,
+        text,
+        disable_web_page_preview: true
+      }),
+      signal: AbortSignal.timeout(4000)
+    });
+    if (!res.ok) {
+      console.warn(`[Telegram] Gagal kirim alert: HTTP ${res.status}`);
+      return false;
+    }
+    return true;
+  } catch (err: any) {
+    console.warn('[Telegram] Error kirim alert:', err?.message || String(err));
+    return false;
+  }
+}
+
+async function persistErrorLog(record: PersistedErrorLogRecord): Promise<void> {
+  memErrorLogs.unshift(record);
+  if (memErrorLogs.length > 200) {
+    memErrorLogs.length = 200;
+  }
+  if (!pool) return;
+  try {
+    await pool.query(
+      `INSERT INTO qiza_animasi_error_logs
+        (id, ref_id, source, route, step, creator_id, user_name, job_id, http_status, code, error_user, error_internal, deduction_status)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)`,
+      [
+        record.id,
+        record.ref_id,
+        record.source,
+        record.route ?? null,
+        record.step ?? null,
+        record.creator_id ?? null,
+        record.user_name ?? null,
+        record.job_id ?? null,
+        record.http_status ?? null,
+        record.code ?? null,
+        record.error_user ?? null,
+        record.error_internal ?? null,
+        record.deduction_status ?? null
+      ]
+    );
+  } catch (err: any) {
+    console.warn('[ErrorLog] Gagal simpan log error ke DB:', err?.message || String(err));
+  }
+}
+
 function sanitizeStudioError(params: {
   route: string;
+  source?: 'backend' | 'reconciler' | 'frontend';
+  step?: string;
   userId?: string;
+  userName?: string;
   jobId?: string;
+  style?: string;
+  action?: string;
   status: number;
   rawBody?: unknown;
   error?: unknown;
   refunded?: boolean;
   deductionStatus?: string;
+  skipTelegram?: boolean;
 }): {
   httpStatus: number;
   body: { error: string; code: string; refId: string; refunded: boolean };
+  rawError: string;
 } {
   const refId = `ERR-${crypto.randomBytes(3).toString('hex').toUpperCase()}`;
   const rawText = scrubSensitiveText(
@@ -786,7 +1391,11 @@ function sanitizeStudioError(params: {
     lower.includes('timeout') ||
     lower.includes('quota') ||
     lower.includes('没有可用') ||
-    lower.includes('token') && (lower.includes('exhaust') || lower.includes('cooldown') || lower.includes('disable') || lower.includes('pool'));
+    (lower.includes('token') &&
+      (lower.includes('exhaust') ||
+        lower.includes('cooldown') ||
+        lower.includes('disable') ||
+        lower.includes('pool')));
 
   if (httpStatus === 402 || lower.includes('insufficient')) {
     httpStatus = 402;
@@ -820,6 +1429,7 @@ function sanitizeStudioError(params: {
     userMessage = `${userMessage} Token kamu otomatis dikembalikan.`;
   }
 
+  const source = params.source || 'backend';
   const entry: AdminDiagnosticEntry = {
     timestamp: new Date().toISOString(),
     refId,
@@ -839,6 +1449,42 @@ function sanitizeStudioError(params: {
     `[Studio Error] ${entry.refId} route=${entry.route} user=${entry.userId || '-'} job=${entry.jobId || '-'} status=${entry.httpStatus} code=${entry.code} detail=${entry.rawError}`
   );
 
+  void persistErrorLog({
+    id: crypto.randomUUID(),
+    ref_id: refId,
+    source,
+    route: params.route,
+    step: params.step || null,
+    creator_id: params.userId || null,
+    user_name: params.userName || null,
+    job_id: params.jobId || null,
+    http_status: httpStatus,
+    code,
+    error_user: userMessage,
+    error_internal: rawText,
+    deduction_status: params.deductionStatus || null,
+    created_at: entry.timestamp
+  });
+
+  if (!params.skipTelegram) {
+    void sendAdminTelegramAlert({
+      refId,
+      source,
+      route: params.route,
+      step: params.step,
+      creatorId: params.userId,
+      userName: params.userName,
+      jobId: params.jobId,
+      style: params.style,
+      action: params.action,
+      httpStatus,
+      code,
+      errorInternal: rawText,
+      deductionStatus: params.deductionStatus,
+      refunded
+    });
+  }
+
   return {
     httpStatus,
     body: {
@@ -846,7 +1492,8 @@ function sanitizeStudioError(params: {
       code,
       refId,
       refunded
-    }
+    },
+    rawError: rawText
   };
 }
 
@@ -2581,6 +3228,557 @@ app.post('/api/studio/episodes/storyboard', requireQizaSession, async (req: Requ
   });
 });
 
+function normalizeJobStatus(rawStatus: unknown): 'queued' | 'processing' | 'completed' | 'failed' {
+  const s = String(rawStatus || '').toLowerCase();
+  if (s === 'completed' || s === 'succeeded' || s === 'done') return 'completed';
+  if (s === 'failed' || s === 'error' || s === 'cancelled' || s === 'canceled') return 'failed';
+  if (s === 'processing' || s === 'running' || s === 'in_progress') return 'processing';
+  return 'queued';
+}
+
+function extractVideoUrlFromJob(jobObj: any): string | null {
+  const candidate =
+    jobObj?.result?.videoPath ||
+    jobObj?.result?.videoUrl ||
+    jobObj?.videoPath ||
+    jobObj?.videoUrl ||
+    '';
+  return typeof candidate === 'string' && candidate.trim() ? candidate.trim() : null;
+}
+
+async function upsertPersistedJob(record: {
+  job_id: string;
+  creator_id: string;
+  user_name?: string | null;
+  project_id?: string | null;
+  scene_index?: number | null;
+  job_type: 'single' | 'episode_scene' | 'merge';
+  status: 'queued' | 'processing' | 'completed' | 'failed';
+  idea?: string | null;
+  title?: string | null;
+  style?: string | null;
+  aspect_ratio?: string | null;
+  prompt?: string | null;
+  video_url?: string | null;
+  credit_ledger_id?: string | null;
+}): Promise<PersistedJobRecord> {
+  const now = new Date().toISOString();
+  const full: PersistedJobRecord = {
+    job_id: record.job_id,
+    creator_id: record.creator_id,
+    user_name: record.user_name ?? null,
+    project_id: record.project_id ?? null,
+    scene_index: typeof record.scene_index === 'number' ? record.scene_index : null,
+    job_type: record.job_type,
+    status: record.status,
+    idea: record.idea ?? null,
+    title: record.title ?? null,
+    style: record.style ?? null,
+    aspect_ratio: record.aspect_ratio ?? null,
+    prompt: record.prompt ?? null,
+    video_url: record.video_url ?? null,
+    thumbnail_url: null,
+    error_user: null,
+    error_internal: null,
+    ref_id: null,
+    credit_ledger_id: record.credit_ledger_id ?? null,
+    refunded: false,
+    delivered_to_project: false,
+    created_at: now,
+    updated_at: now,
+    completed_at: record.status === 'completed' ? now : null
+  };
+  memJobsMap.set(full.job_id, full);
+  if (!pool) return full;
+
+  const res = await pool.query(
+    `INSERT INTO qiza_animasi_jobs (
+      job_id, creator_id, user_name, project_id, scene_index, job_type, status,
+      idea, title, style, aspect_ratio, prompt, video_url, credit_ledger_id, completed_at
+    ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
+    ON CONFLICT (job_id) DO UPDATE SET
+      status = EXCLUDED.status,
+      video_url = COALESCE(EXCLUDED.video_url, qiza_animasi_jobs.video_url),
+      updated_at = NOW(),
+      completed_at = COALESCE(EXCLUDED.completed_at, qiza_animasi_jobs.completed_at)
+    RETURNING *`,
+    [
+      full.job_id,
+      full.creator_id,
+      full.user_name,
+      full.project_id && isValidUuid(full.project_id) ? full.project_id : null,
+      full.scene_index,
+      full.job_type,
+      full.status,
+      full.idea,
+      full.title,
+      full.style,
+      full.aspect_ratio,
+      full.prompt,
+      full.video_url,
+      full.credit_ledger_id,
+      full.completed_at
+    ]
+  );
+  return (res.rows[0] as PersistedJobRecord) || full;
+}
+
+async function getPersistedJobById(jobId: string): Promise<PersistedJobRecord | null> {
+  if (!pool) {
+    return memJobsMap.get(jobId) || null;
+  }
+  const res = await pool.query(`SELECT * FROM qiza_animasi_jobs WHERE job_id = $1`, [jobId]);
+  return (res.rows[0] as PersistedJobRecord) || null;
+}
+
+async function listPersistedJobsForCreator(
+  creatorId: string,
+  limit = 20
+): Promise<PersistedJobRecord[]> {
+  const safeLimit = Math.min(50, Math.max(1, limit));
+  if (!pool) {
+    return Array.from(memJobsMap.values())
+      .filter((j) => j.creator_id === creatorId)
+      .sort((a, b) => b.created_at.localeCompare(a.created_at))
+      .slice(0, safeLimit);
+  }
+  const res = await pool.query(
+    `SELECT * FROM qiza_animasi_jobs
+     WHERE creator_id = $1
+     ORDER BY created_at DESC
+     LIMIT $2`,
+    [creatorId, safeLimit]
+  );
+  return res.rows as PersistedJobRecord[];
+}
+
+async function deliverCompletedJobToProject(job: PersistedJobRecord): Promise<boolean> {
+  if (!job.video_url) return false;
+
+  const videoFileName = job.video_url.split('/').pop()?.split('?')[0] || `${job.job_id}.mp4`;
+  const sceneRecord = {
+    sceneNumber: typeof job.scene_index === 'number' ? job.scene_index + 1 : 1,
+    title: job.title || (job.idea ? job.idea.slice(0, 60) : 'Animasi Qiza'),
+    idea: job.idea || '',
+    style: job.style || 'Kartun 3D',
+    voice: '-',
+    mood: '-',
+    duration: 8,
+    aspectRatio: job.aspect_ratio === 'portrait' ? 'portrait' : 'landscape',
+    compiledPrompt: job.prompt || '',
+    videoFileName,
+    videoPath: job.video_url,
+    isMergedEpisode: job.job_type === 'merge',
+    createdAt: new Date().toISOString()
+  };
+
+  if (!pool) {
+    const existingMem = memJobsMap.get(job.job_id);
+    if (!existingMem || existingMem.delivered_to_project) return false;
+    existingMem.delivered_to_project = true;
+    existingMem.updated_at = new Date().toISOString();
+    const targetProjectId =
+      existingMem.project_id && isValidUuid(existingMem.project_id)
+        ? existingMem.project_id
+        : crypto.randomUUID();
+    const existingProj = memProjectsMap.get(targetProjectId);
+    if (existingProj) {
+      const scenes = Array.isArray(existingProj.scenes) ? [...existingProj.scenes] : [];
+      if (!scenes.some((s: any) => s.videoPath === job.video_url)) {
+        scenes.push(sceneRecord);
+      }
+      existingProj.scenes = scenes;
+      existingProj.updated_at = new Date().toISOString();
+    } else {
+      memProjectsMap.set(targetProjectId, {
+        id: targetProjectId,
+        user_id: job.creator_id,
+        title: sceneRecord.title,
+        character_bible: null,
+        scenes: [sceneRecord],
+        credits_spent: 0,
+        created_at: new Date().toISOString(),
+        updated_at: new Date().toISOString()
+      });
+    }
+    return true;
+  }
+
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    const claim = await client.query(
+      `UPDATE qiza_animasi_jobs
+       SET delivered_to_project = TRUE, updated_at = NOW()
+       WHERE job_id = $1 AND delivered_to_project = FALSE
+       RETURNING *`,
+      [job.job_id]
+    );
+    if (claim.rows.length === 0) {
+      await client.query('COMMIT');
+      return false;
+    }
+
+    const claimed = claim.rows[0] as PersistedJobRecord;
+    let projectRow: any = null;
+    if (claimed.project_id && isValidUuid(claimed.project_id)) {
+      const pRes = await client.query(
+        `SELECT * FROM qiza_animasi_projects WHERE id = $1 AND user_id = $2`,
+        [claimed.project_id, claimed.creator_id]
+      );
+      projectRow = pRes.rows[0] || null;
+    }
+
+    if (projectRow) {
+      const existingScenes = Array.isArray(projectRow.scenes) ? [...projectRow.scenes] : [];
+      const alreadyHasVideo = existingScenes.some(
+        (s: any) => s && (s.videoPath === job.video_url || s.videoFileName === videoFileName)
+      );
+      if (!alreadyHasVideo) {
+        existingScenes.push(sceneRecord);
+        await client.query(
+          `UPDATE qiza_animasi_projects
+           SET scenes = $2::jsonb, updated_at = NOW()
+           WHERE id = $1`,
+          [projectRow.id, JSON.stringify(existingScenes)]
+        );
+      }
+    } else {
+      const newProjectId =
+        claimed.project_id && isValidUuid(claimed.project_id)
+          ? claimed.project_id
+          : crypto.randomUUID();
+      await client.query(
+        `INSERT INTO qiza_animasi_projects (id, user_id, title, character_bible, scenes, credits_spent)
+         VALUES ($1, $2, $3, NULL, $4::jsonb, 0)
+         ON CONFLICT (id) DO NOTHING`,
+        [newProjectId, claimed.creator_id, sceneRecord.title.slice(0, 200), JSON.stringify([sceneRecord])]
+      );
+      await client.query(
+        `UPDATE qiza_animasi_jobs SET project_id = $2 WHERE job_id = $1 AND project_id IS NULL`,
+        [claimed.job_id, newProjectId]
+      );
+    }
+
+    await client.query('COMMIT');
+    return true;
+  } catch (err) {
+    await client.query('ROLLBACK').catch(() => {});
+    console.warn('[Reconciler] Gagal kirim hasil video ke project:', err);
+    return false;
+  } finally {
+    client.release();
+  }
+}
+
+async function markPersistedJobCompleted(
+  jobId: string,
+  videoUrl: string | null
+): Promise<PersistedJobRecord | null> {
+  const now = new Date().toISOString();
+  const mem = memJobsMap.get(jobId);
+  if (mem) {
+    mem.status = 'completed';
+    mem.video_url = videoUrl || mem.video_url || null;
+    mem.updated_at = now;
+    mem.completed_at = mem.completed_at || now;
+  }
+  let updated: PersistedJobRecord | null = mem || null;
+  if (pool) {
+    const res = await pool.query(
+      `UPDATE qiza_animasi_jobs
+       SET status = 'completed',
+           video_url = COALESCE($2, video_url),
+           updated_at = NOW(),
+           completed_at = COALESCE(completed_at, NOW())
+       WHERE job_id = $1
+       RETURNING *`,
+      [jobId, videoUrl]
+    );
+    if (res.rows[0]) updated = res.rows[0] as PersistedJobRecord;
+  }
+  if (updated && updated.video_url && !updated.delivered_to_project) {
+    await deliverCompletedJobToProject(updated);
+  }
+  return updated;
+}
+
+async function markPersistedJobFailed(params: {
+  jobId: string;
+  errorUser: string;
+  errorInternal: string;
+  refId: string;
+  refunded: boolean;
+}): Promise<PersistedJobRecord | null> {
+  const now = new Date().toISOString();
+  const mem = memJobsMap.get(params.jobId);
+  if (mem) {
+    mem.status = 'failed';
+    mem.error_user = params.errorUser;
+    mem.error_internal = params.errorInternal;
+    mem.ref_id = params.refId;
+    mem.refunded = mem.refunded || params.refunded;
+    mem.updated_at = now;
+  }
+  if (!pool) return mem || null;
+  const res = await pool.query(
+    `UPDATE qiza_animasi_jobs
+     SET status = 'failed',
+         error_user = $2,
+         error_internal = $3,
+         ref_id = $4,
+         refunded = refunded OR $5,
+         updated_at = NOW()
+     WHERE job_id = $1
+     RETURNING *`,
+    [params.jobId, params.errorUser, params.errorInternal, params.refId, params.refunded]
+  );
+  return (res.rows[0] as PersistedJobRecord) || mem || null;
+}
+
+let isReconcilingJobs = false;
+
+export async function reconcilePendingJobs(): Promise<number> {
+  if (isReconcilingJobs || !KEEPS_API_KEY) return 0;
+  isReconcilingJobs = true;
+  let processed = 0;
+
+  try {
+    let pending: PersistedJobRecord[] = [];
+    const cutoffIso = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString();
+
+    if (!pool) {
+      pending = Array.from(memJobsMap.values())
+        .filter(
+          (j) =>
+            (j.status === 'queued' || j.status === 'processing') &&
+            j.created_at >= cutoffIso
+        )
+        .sort((a, b) => a.updated_at.localeCompare(b.updated_at))
+        .slice(0, 10);
+    } else {
+      const res = await pool.query(
+        `SELECT * FROM qiza_animasi_jobs
+         WHERE status IN ('queued', 'processing')
+           AND created_at >= NOW() - INTERVAL '24 hours'
+         ORDER BY updated_at ASC
+         LIMIT 10`
+      );
+      pending = res.rows as PersistedJobRecord[];
+    }
+
+    for (const job of pending) {
+      processed += 1;
+      try {
+        const upstream = await fetch(
+          `${KEEPS_API_URL}/api/v1/jobs/${encodeURIComponent(job.job_id)}`,
+          {
+            method: 'GET',
+            headers: buildKeepsHeaders(),
+            signal: AbortSignal.timeout(8000)
+          }
+        );
+        const text = await upstream.text();
+        let parsed: Record<string, any> = {};
+        try {
+          parsed = text ? JSON.parse(text) : {};
+        } catch {
+          parsed = {};
+        }
+
+        if (!upstream.ok) {
+          if (upstream.status === 404 || upstream.status >= 500) {
+            const refund = await refundLedgerOnce({
+              userId: job.creator_id,
+              ledgerId: job.credit_ledger_id || undefined,
+              jobId: job.job_id
+            }).catch(() => ({ refunded: false, balanceAfter: 0 }));
+            const sanitized = sanitizeStudioError({
+              route: 'RECONCILER /api/v1/jobs/:id',
+              source: 'reconciler',
+              userId: job.creator_id,
+              userName: job.user_name || undefined,
+              jobId: job.job_id,
+              style: job.style || undefined,
+              status: upstream.status,
+              rawBody: parsed && Object.keys(parsed).length > 0 ? parsed : text,
+              refunded: refund.refunded,
+              deductionStatus: refund.refunded ? 'refunded' : 'already_refunded_or_zero'
+            });
+            await markPersistedJobFailed({
+              jobId: job.job_id,
+              errorUser: sanitized.body.error,
+              errorInternal: sanitized.rawError,
+              refId: sanitized.body.refId,
+              refunded: sanitized.body.refunded
+            });
+          }
+          continue;
+        }
+
+        const jobObj =
+          parsed?.job && typeof parsed.job === 'object'
+            ? parsed.job
+            : parsed?.data?.job && typeof parsed.data.job === 'object'
+            ? parsed.data.job
+            : parsed;
+
+        const nextStatus = normalizeJobStatus(jobObj?.status);
+        if (nextStatus === 'completed') {
+          const videoUrl = extractVideoUrlFromJob(jobObj);
+          await markPersistedJobCompleted(job.job_id, videoUrl);
+        } else if (nextStatus === 'failed') {
+          const refund = await refundLedgerOnce({
+            userId: job.creator_id,
+            ledgerId: job.credit_ledger_id || undefined,
+            jobId: job.job_id
+          }).catch(() => ({ refunded: false, balanceAfter: 0 }));
+          const sanitized = sanitizeStudioError({
+            route: 'RECONCILER /api/v1/jobs/:id',
+            source: 'reconciler',
+            userId: job.creator_id,
+            userName: job.user_name || undefined,
+            jobId: job.job_id,
+            style: job.style || undefined,
+            status: 502,
+            rawBody: jobObj?.error || parsed?.error || 'Job failed in background',
+            refunded: refund.refunded,
+            deductionStatus: refund.refunded ? 'refunded' : 'already_refunded_or_zero'
+          });
+          await markPersistedJobFailed({
+            jobId: job.job_id,
+            errorUser: sanitized.body.error,
+            errorInternal: sanitized.rawError,
+            refId: sanitized.body.refId,
+            refunded: sanitized.body.refunded
+          });
+        } else if (nextStatus !== job.status) {
+          if (memJobsMap.has(job.job_id)) {
+            memJobsMap.get(job.job_id)!.status = nextStatus;
+            memJobsMap.get(job.job_id)!.updated_at = new Date().toISOString();
+          }
+          if (pool) {
+            await pool.query(
+              `UPDATE qiza_animasi_jobs SET status = $2, updated_at = NOW() WHERE job_id = $1`,
+              [job.job_id, nextStatus]
+            );
+          }
+        }
+      } catch (err: any) {
+        console.warn(`[Reconciler] Gagal poll job ${job.job_id}:`, err?.message || String(err));
+      }
+    }
+  } finally {
+    isReconcilingJobs = false;
+  }
+  return processed;
+}
+
+let reconcilerTimer: ReturnType<typeof setInterval> | null = null;
+function startJobReconciler(): void {
+  if (reconcilerTimer) return;
+  reconcilerTimer = setInterval(() => {
+    void reconcilePendingJobs().catch(() => {});
+  }, 18_000);
+  if (typeof reconcilerTimer.unref === 'function') {
+    reconcilerTimer.unref();
+  }
+}
+
+const CLIENT_ERROR_RATE_MAP = new Map<string, number[]>();
+
+app.post('/api/studio/client-errors', requireQizaSession, async (req: Request, res: Response) => {
+  const student = req.qizaSession!.student;
+  const rawJson = JSON.stringify(req.body || {});
+  if (rawJson.length > 4096) {
+    return res.status(413).json({ error: 'Payload laporan error terlalu besar.' });
+  }
+
+  const now = Date.now();
+  const timestamps = (CLIENT_ERROR_RATE_MAP.get(student.user_id) || []).filter(
+    (t) => now - t < 60_000
+  );
+  if (timestamps.length >= 10) {
+    return res.status(429).json({ error: 'Terlalu banyak laporan error. Coba lagi sebentar.' });
+  }
+  timestamps.push(now);
+  CLIENT_ERROR_RATE_MAP.set(student.user_id, timestamps);
+
+  const step = String(req.body?.step || 'UI').trim().slice(0, 80);
+  const route = String(req.body?.route || 'frontend').trim().slice(0, 120);
+  const jobId = typeof req.body?.jobId === 'string' ? req.body.jobId.trim().slice(0, 80) : undefined;
+  const style = typeof req.body?.style === 'string' ? req.body.style.trim().slice(0, 60) : undefined;
+  const action = typeof req.body?.action === 'string' ? req.body.action.trim().slice(0, 80) : undefined;
+  const rawMessage = scrubSensitiveText(req.body?.message || req.body?.error || 'Client UI error');
+  const rawStack = scrubSensitiveText(req.body?.stack || '');
+  const combinedDetail = rawStack ? `${rawMessage} | ${rawStack.slice(0, 400)}` : rawMessage;
+
+  const refId = `ERR-${crypto.randomBytes(3).toString('hex').toUpperCase()}`;
+  const createdAt = new Date().toISOString();
+
+  await persistErrorLog({
+    id: crypto.randomUUID(),
+    ref_id: refId,
+    source: 'frontend',
+    route,
+    step,
+    creator_id: student.user_id,
+    user_name: student.name,
+    job_id: jobId || null,
+    http_status: Number.isFinite(Number(req.body?.status)) ? Number(req.body.status) : 0,
+    code: String(req.body?.code || 'CLIENT_UI_ERROR').slice(0, 60),
+    error_user: 'Terjadi kendala pada tampilan studio.',
+    error_internal: combinedDetail,
+    deduction_status: null,
+    created_at: createdAt
+  });
+
+  void sendAdminTelegramAlert({
+    refId,
+    source: 'frontend',
+    route,
+    step,
+    creatorId: student.user_id,
+    userName: student.name,
+    jobId,
+    style,
+    action,
+    httpStatus: Number.isFinite(Number(req.body?.status)) ? Number(req.body.status) : 0,
+    code: String(req.body?.code || 'CLIENT_UI_ERROR').slice(0, 60),
+    errorInternal: combinedDetail,
+    refunded: false
+  });
+
+  return res.status(202).json({ ok: true, refId });
+});
+
+app.get('/api/studio/jobs', requireQizaSession, async (req: Request, res: Response) => {
+  const student = req.qizaSession!.student;
+  const jobs = await listPersistedJobsForCreator(student.user_id, 25);
+  return res.json({
+    jobs: jobs.map((j) => ({
+      job_id: j.job_id,
+      creator_id: j.creator_id,
+      project_id: j.project_id,
+      scene_index: j.scene_index,
+      job_type: j.job_type,
+      status: j.status,
+      idea: j.idea,
+      title: j.title,
+      style: j.style,
+      aspect_ratio: j.aspect_ratio,
+      video_url: j.video_url,
+      error_user: j.error_user,
+      ref_id: j.ref_id,
+      refunded: j.refunded,
+      delivered_to_project: j.delivered_to_project,
+      created_at: j.created_at,
+      updated_at: j.updated_at,
+      completed_at: j.completed_at
+    }))
+  });
+});
+
 app.post('/api/studio/jobs', requireQizaSession, async (req: Request, res: Response) => {
   if (!ensureKeepsConfigured(res)) return;
   const student = req.qizaSession!.student;
@@ -2701,6 +3899,29 @@ app.post('/api/studio/jobs', requireQizaSession, async (req: Request, res: Respo
 
     await attachJobIdToLedger(deduction.ledgerId, jobId).catch(() => {});
 
+    const jobType: 'single' | 'episode_scene' | 'merge' =
+      body.jobType === 'episode_scene' || typeof body.sceneIndex === 'number'
+        ? 'episode_scene'
+        : 'single';
+    await upsertPersistedJob({
+      job_id: jobId,
+      creator_id: student.user_id,
+      user_name: student.name,
+      project_id: typeof body.projectId === 'string' ? body.projectId.trim() : null,
+      scene_index: typeof body.sceneIndex === 'number' ? body.sceneIndex : null,
+      job_type: jobType,
+      status: normalizeJobStatus(rawJob?.status),
+      idea: typeof body.idea === 'string' ? body.idea.trim().slice(0, 500) : null,
+      title: typeof body.title === 'string' ? body.title.trim().slice(0, 200) : null,
+      style: typeof body.style === 'string' ? body.style.trim().slice(0, 80) : null,
+      aspect_ratio:
+        body.aspectRatio === 'portrait' || normalizedModel.includes('portrait')
+          ? 'portrait'
+          : 'landscape',
+      prompt: promptText,
+      credit_ledger_id: deduction.ledgerId || null
+    }).catch(() => {});
+
     return res.status(upstream.status).json({
       ...parsed,
       balanceAfter: deduction.balanceAfter,
@@ -2729,6 +3950,15 @@ app.get('/api/studio/jobs/:id', requireQizaSession, async (req: Request, res: Re
   const rawJobId = String(req.params.id);
   const id = encodeURIComponent(rawJobId);
 
+  const existingRecord = await getPersistedJobById(rawJobId).catch(() => null);
+  if (
+    existingRecord &&
+    existingRecord.creator_id !== student.user_id &&
+    !hasAdminAccess(student, req)
+  ) {
+    return res.status(403).json({ error: 'Akses ditolak untuk job video ini.' });
+  }
+
   try {
     const upstream = await fetch(`${KEEPS_API_URL}/api/v1/jobs/${id}`, {
       method: 'GET',
@@ -2753,11 +3983,20 @@ app.get('/api/studio/jobs/:id', requireQizaSession, async (req: Request, res: Re
       const sanitized = sanitizeStudioError({
         route: 'GET /api/studio/jobs/:id',
         userId: student.user_id,
+        userName: student.name,
         jobId: rawJobId,
+        style: existingRecord?.style || undefined,
         status: upstream.status,
         rawBody: parsed && Object.keys(parsed).length > 0 ? parsed : text,
         refunded: refund.refunded
       });
+      await markPersistedJobFailed({
+        jobId: rawJobId,
+        errorUser: sanitized.body.error,
+        errorInternal: sanitized.rawError,
+        refId: sanitized.body.refId,
+        refunded: sanitized.body.refunded
+      }).catch(() => {});
       return res.status(sanitized.httpStatus).json(sanitized.body);
     }
 
@@ -2777,12 +4016,21 @@ app.get('/api/studio/jobs/:id', requireQizaSession, async (req: Request, res: Re
       const sanitized = sanitizeStudioError({
         route: 'GET /api/studio/jobs/:id',
         userId: student.user_id,
+        userName: student.name,
         jobId: rawJobId,
+        style: existingRecord?.style || undefined,
         status: 502,
         rawBody: jobObj?.error || parsed?.error || 'Job failed',
         refunded: refund.refunded,
         deductionStatus: refund.refunded ? 'refunded' : 'already_refunded_or_zero'
       });
+      await markPersistedJobFailed({
+        jobId: rawJobId,
+        errorUser: sanitized.body.error,
+        errorInternal: sanitized.rawError,
+        refId: sanitized.body.refId,
+        refunded: sanitized.body.refunded
+      }).catch(() => {});
 
       return res.json({
         job: {
@@ -2795,6 +4043,23 @@ app.get('/api/studio/jobs/:id', requireQizaSession, async (req: Request, res: Re
           balanceAfter: refund.balanceAfter
         }
       });
+    }
+
+    const normalizedNext = normalizeJobStatus(jobObj?.status);
+    if (normalizedNext === 'completed') {
+      await markPersistedJobCompleted(rawJobId, extractVideoUrlFromJob(jobObj)).catch(() => {});
+    } else if (existingRecord && normalizedNext !== existingRecord.status) {
+      if (memJobsMap.has(rawJobId)) {
+        memJobsMap.get(rawJobId)!.status = normalizedNext;
+      }
+      if (pool) {
+        await pool
+          .query(`UPDATE qiza_animasi_jobs SET status = $2, updated_at = NOW() WHERE job_id = $1`, [
+            rawJobId,
+            normalizedNext
+          ])
+          .catch(() => {});
+      }
     }
 
     return res.status(upstream.status).json(parsed);
@@ -3095,6 +4360,8 @@ async function startServer() {
       res.sendFile(indexHtmlPath);
     });
   }
+
+  startJobReconciler();
 
   app.listen(PORT, '0.0.0.0', () => {
     console.log(

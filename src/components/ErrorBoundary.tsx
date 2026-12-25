@@ -7,6 +7,7 @@
 
 import React from 'react';
 import { AlertTriangle, RotateCcw } from 'lucide-react';
+import { reportClientError } from '../services/studioApi';
 
 interface ErrorBoundaryProps {
   children: React.ReactNode;
@@ -44,6 +45,13 @@ export class ErrorBoundary extends React.Component<
 
   componentDidCatch(error: unknown, info: React.ErrorInfo): void {
     console.error('[ErrorBoundary] Runtime error caught:', error, info);
+    reportClientError({
+      step: 'ErrorBoundary',
+      route: typeof window !== 'undefined' ? window.location.pathname : '/',
+      code: 'REACT_RUNTIME_CRASH',
+      message: error instanceof Error ? error.message : String(error || 'React runtime error'),
+      stack: error instanceof Error ? error.stack : info?.componentStack || ''
+    });
   }
 
   handleRetry = (): void => {

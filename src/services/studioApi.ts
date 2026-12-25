@@ -9,12 +9,14 @@
  */
 
 import {
+  AdminVideoItem,
   AnimationProject,
   EnhanceEpisodePayload,
   EnhanceEpisodeResponse,
   EnhancePromptPayload,
   EnhancePromptResponse,
   EpisodeStoryboardScene,
+  PersistedStudioJob,
   ProjectSceneRecord,
   SsoStatusResponse,
   Storyboard,
@@ -263,6 +265,15 @@ async function handleJsonResponse<T>(res: Response, fallbackMsg: string): Promis
       data?.error ?? data?.message ?? data?.detail,
       fallbackMsg
     );
+    if (res.status >= 500) {
+      reportClientError({
+        step: 'API Fetch',
+        route: res.url || fallbackMsg,
+        status: res.status,
+        code: data?.code ? toSafeString(data.code) : 'HTTP_5XX',
+        message: errMessage || fallbackMsg
+      });
+    }
     throw new ApiRequestError(errMessage || fallbackMsg, {
       status: res.status,
       code: data?.code ? toSafeString(data.code) : undefined,
@@ -471,6 +482,12 @@ export interface CreateStudioJobOptions {
   anchorSceneVideoUrl?: string;
   previousSceneVideoUrl?: string;
   idempotencyKey?: string;
+  projectId?: string;
+  jobType?: 'single' | 'episode_scene' | 'merge';
+  idea?: string;
+  title?: string;
+  style?: string;
+  aspectRatio?: 'landscape' | 'portrait';
 }
 
 export async function createStudioJob(
@@ -490,6 +507,24 @@ export async function createStudioJob(
   }
   if (options?.previousSceneVideoUrl) {
     payload.previousSceneVideoUrl = options.previousSceneVideoUrl;
+  }
+  if (options?.projectId) {
+    payload.projectId = options.projectId;
+  }
+  if (options?.jobType) {
+    payload.jobType = options.jobType;
+  }
+  if (options?.idea) {
+    payload.idea = options.idea;
+  }
+  if (options?.title) {
+    payload.title = options.title;
+  }
+  if (options?.style) {
+    payload.style = options.style;
+  }
+  if (options?.aspectRatio) {
+    payload.aspectRatio = options.aspectRatio;
   }
 
   const idemKey =
@@ -645,4 +680,84 @@ export async function deleteProject(projectId: string): Promise<void> {
     headers: buildHeaders()
   });
   await handleJsonResponse<{ ok: boolean }>(res, 'Gagal menghapus karya');
+}
+
+// ==========================================
+// 4. CLIENT ERROR REPORTING, MY JOBS & ADMIN LIBRARY
+// ==========================================
+export function reportClientError(payload: {
+  step?: string;
+  route?: string;
+  jobId?: string;
+  style?: string;
+  action?: string;
+  status?: number;
+  code?: string;
+  message: string;
+  stack?: string;
+}): void {
+  try {
+    const cleanMsg = String(payload.message || 'Client error')
+      .replace(/Bearer\s+[A-Za-z0-9._-]+/gi, 'Bearer [REDACTED]')
+      .slice(0, 600);
+    const cleanStack = String(payload.stack || '').slice(0, 600);
+    void fetch('/api/studio/client-errors', {
+      method: 'POST',
+      credentials: 'include',
+      headers: buildHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify({
+        step: payload.step || 'UI',
+        route: payload.route || 'frontend',
+        jobId: payload.jobId,
+        style: payload.style,
+        action: payload.action,
+        status: payload.status || 0,
+        code: payload.code || 'CLIENT_UI_ERROR',
+        message: cleanMsg,
+        stack: cleanStack
+      })
+    }).catch(() => {});
+  } catch {
+    // Non-blocking
+  }
+}
+
+export async function listMyStudioJobs(): Promise<{ jobs: PersistedStudioJob[] }> {
+  const res = await fetch('/api/studio/jobs', {
+    method: 'GET',
+    credentials: 'include',
+    headers: buildHeaders()
+  });
+  return handleJsonResponse<{ jobs: PersistedStudioJob[] }>(
+    res,
+    'Gagal memeriksa antrean video di server.'
+  );
+}
+
+export async function fetchAdminVideos(
+  filters?: { status?: string; search?: string; style?: string },
+  adminKey?: string
+): Promise<{ videos: AdminVideoItem[] }> {
+  const params = new URLSearchParams();
+  if (filters?.status) params.set('status', filters.status);
+  if (filters?.search) params.set('search', filters.search);
+  if (filters?.style) params.set('style', filters.style);
+  const qs = params.toString();
+  const extraHeaders: Record<string, string> = {};
+  if (adminKey?.trim()) {
+    extraHeaders['x-admin-key'] = adminKey.trim();
+  }
+  const res = await fetch(`/api/admin/videos${qs ? `?${qs}` : ''}`, {
+    method: 'GET',
+    credentials: 'include',
+    headers: buildHeaders(extraHeaders)
+  });
+  return handleJsonResponse<{ videos: AdminVideoItem[] }>(
+    res,
+    'Gagal memuat Library Video Admin.'
+  );
+}
+
+export function getAdminVideoDownloadUrl(id: string): string {
+  return `/api/admin/videos/${encodeURIComponent(id)}/download`;
 }

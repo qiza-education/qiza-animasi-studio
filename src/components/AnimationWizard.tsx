@@ -5,17 +5,19 @@
  * File: src/components/AnimationWizard.tsx
  */
 
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   AnimationProject,
   CharacterBible,
   EpisodeSceneCount,
+  PersistedStudioJob,
   ProductionMode,
   ProjectSceneRecord,
   StoryDna,
   VideoAspectRatio,
   VideoDuration
 } from '../types';
+import { listMyStudioJobs } from '../services/studioApi';
 import {
   DEFAULT_STORY_DNA,
   GENRE_MOOD_LABELS,
@@ -31,6 +33,7 @@ import { Step5DirectorRender } from './wizard/Step5DirectorRender';
 import { WizardProgress, WizardStep } from './wizard/WizardProgress';
 
 interface AnimationWizardProps {
+  studentId?: string;
   studentCredits?: number;
   isUnlimitedCredits?: boolean;
   onCreditsChange?: (nextBalance: number) => void;
@@ -48,6 +51,7 @@ interface AnimationWizardProps {
 }
 
 export const AnimationWizard: React.FC<AnimationWizardProps> = ({
+  studentId,
   studentCredits,
   isUnlimitedCredits = false,
   onCreditsChange,
@@ -63,24 +67,176 @@ export const AnimationWizard: React.FC<AnimationWizardProps> = ({
   onContinueNextScene,
   onSessionExpired
 }) => {
-  const [step, setStep] = useState<WizardStep>(1);
-  const [maxVisitedStep, setMaxVisitedStep] = useState<WizardStep>(1);
+  const draftStorageKey = studentId ? `qiza_animasi_draft_${studentId}` : null;
 
-  const [idea, setIdea] = useState('');
-  const [storyDna, setStoryDna] = useState<StoryDna>(DEFAULT_STORY_DNA);
+  const readSavedDraft = (): Record<string, any> | null => {
+    if (!draftStorageKey) return null;
+    try {
+      const raw = localStorage.getItem(draftStorageKey);
+      if (!raw) return null;
+      const parsed = JSON.parse(raw);
+      return parsed && typeof parsed === 'object' ? parsed : null;
+    } catch {
+      return null;
+    }
+  };
+
+  const [initialDraft] = useState<Record<string, any> | null>(() => readSavedDraft());
+  const [restoredFromDraft, setRestoredFromDraft] = useState(() => Boolean(initialDraft));
+  const [activeServerJobs, setActiveServerJobs] = useState<PersistedStudioJob[]>([]);
+
+  const [step, setStep] = useState<WizardStep>(() => {
+    const s = Number(initialDraft?.currentStep);
+    return s >= 1 && s <= 5 ? (s as WizardStep) : 1;
+  });
+  const [maxVisitedStep, setMaxVisitedStep] = useState<WizardStep>(() => {
+    const s = Number(initialDraft?.currentStep);
+    return s >= 1 && s <= 5 ? (s as WizardStep) : 1;
+  });
+
+  const [idea, setIdea] = useState(() =>
+    typeof initialDraft?.idea === 'string' ? initialDraft.idea : ''
+  );
+  const [storyDna, setStoryDna] = useState<StoryDna>(() =>
+    initialDraft?.story_dna && typeof initialDraft.story_dna === 'object'
+      ? initialDraft.story_dna
+      : DEFAULT_STORY_DNA
+  );
   const [recentStoryDna, setRecentStoryDna] = useState<StoryDna[]>(() =>
     loadRecentStoryDnaHistory()
   );
-  const [resolvedStoryDna, setResolvedStoryDna] = useState<StoryDna | null>(null);
-  const [style, setStyle] = useState('3D Pixar Cartoon');
-  const [facelessCharacter, setFacelessCharacter] = useState(false);
-  const [voice, setVoice] = useState('Anak Indonesia Ceria');
-  const [noMusic, setNoMusic] = useState(false);
-  const [aspectRatio, setAspectRatio] = useState<VideoAspectRatio>('landscape');
+  const [resolvedStoryDna, setResolvedStoryDna] = useState<StoryDna | null>(() =>
+    initialDraft?.resolvedStoryDna && typeof initialDraft.resolvedStoryDna === 'object'
+      ? initialDraft.resolvedStoryDna
+      : null
+  );
+  const [style, setStyle] = useState(() =>
+    typeof initialDraft?.style === 'string' && initialDraft.style
+      ? initialDraft.style
+      : '3D Pixar Cartoon'
+  );
+  const [facelessCharacter, setFacelessCharacter] = useState(() =>
+    Boolean(initialDraft?.facelessCharacter)
+  );
+  const [voice, setVoice] = useState(() =>
+    typeof initialDraft?.voice === 'string' && initialDraft.voice
+      ? initialDraft.voice
+      : 'Anak Indonesia Ceria'
+  );
+  const [noMusic, setNoMusic] = useState(() => Boolean(initialDraft?.noMusic));
+  const [aspectRatio, setAspectRatio] = useState<VideoAspectRatio>(() =>
+    initialDraft?.aspectRatio === 'portrait' ? 'portrait' : 'landscape'
+  );
   const duration: VideoDuration = 8;
-  const [productionMode, setProductionMode] = useState<ProductionMode>('single');
-  const [episodeSceneCount, setEpisodeSceneCount] = useState<EpisodeSceneCount>(3);
+  const [productionMode, setProductionMode] = useState<ProductionMode>(() =>
+    initialDraft?.productionMode === 'episode' ? 'episode' : 'single'
+  );
+  const [episodeSceneCount, setEpisodeSceneCount] = useState<EpisodeSceneCount>(() => {
+    const c = Number(initialDraft?.episodeSceneCount);
+    return c === 2 || c === 4 ? c : 3;
+  });
   const [step5RunKey, setStep5RunKey] = useState(0);
+
+  // Debounced per-user draft auto-save (400ms)
+  useEffect(() => {
+    if (!draftStorageKey) return;
+    const timer = window.setTimeout(() => {
+      try {
+        const hasMeaningfulInput =
+          Boolean(idea.trim()) ||
+          step > 1 ||
+          facelessCharacter ||
+          noMusic ||
+          productionMode === 'episode';
+        if (!hasMeaningfulInput) return;
+        localStorage.setItem(
+          draftStorageKey,
+          JSON.stringify({
+            currentStep: step,
+            idea,
+            style,
+            aspectRatio,
+            duration,
+            facelessCharacter,
+            noMusic,
+            voice,
+            story_dna: storyDna,
+            resolvedStoryDna,
+            productionMode,
+            episodeSceneCount,
+            projectTitle: activeProjectTitle,
+            activeJobIds: activeServerJobs.map((j) => j.job_id),
+            savedAt: Date.now()
+          })
+        );
+      } catch {
+        // ignore storage quota errors
+      }
+    }, 400);
+    return () => window.clearTimeout(timer);
+  }, [
+    draftStorageKey,
+    step,
+    idea,
+    style,
+    aspectRatio,
+    duration,
+    facelessCharacter,
+    noMusic,
+    voice,
+    storyDna,
+    resolvedStoryDna,
+    productionMode,
+    episodeSceneCount,
+    activeProjectTitle,
+    activeServerJobs
+  ]);
+
+  // Check active server-side jobs on mount/reload so polling re-attaches cleanly
+  useEffect(() => {
+    if (!studentId) return;
+    let cancelled = false;
+    void listMyStudioJobs()
+      .then(({ jobs }) => {
+        if (cancelled) return;
+        const active = (jobs || []).filter(
+          (j) => j.status === 'queued' || j.status === 'processing'
+        );
+        setActiveServerJobs(active);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [studentId]);
+
+  const handleStartFresh = () => {
+    const hasEdits = Boolean(idea.trim()) || step > 1 || activeServerJobs.length > 0;
+    if (hasEdits && !window.confirm('Mulai cerita baru dan bersihkan draf saat ini?')) {
+      return;
+    }
+    if (draftStorageKey) {
+      try {
+        localStorage.removeItem(draftStorageKey);
+      } catch {
+        // ignore
+      }
+    }
+    setRestoredFromDraft(false);
+    setIdea('');
+    setStoryDna(DEFAULT_STORY_DNA);
+    setResolvedStoryDna(null);
+    setStyle('3D Pixar Cartoon');
+    setFacelessCharacter(false);
+    setVoice('Anak Indonesia Ceria');
+    setNoMusic(false);
+    setAspectRatio('landscape');
+    setProductionMode('single');
+    setEpisodeSceneCount(3);
+    setStep(1);
+    setMaxVisitedStep(1);
+    onResetProjectSession();
+  };
 
   const goToStep = (next: WizardStep) => {
     setStep(next);
@@ -119,6 +275,25 @@ export const AnimationWizard: React.FC<AnimationWizardProps> = ({
 
   return (
     <div className="space-y-6">
+      {restoredFromDraft && (
+        <div className="p-3.5 rounded-2xl bg-amber-50 border border-amber-200 text-amber-950 text-xs font-semibold flex flex-wrap items-center justify-between gap-2">
+          <span>Progres sebelumnya dipulihkan otomatis.</span>
+          <button
+            type="button"
+            onClick={handleStartFresh}
+            className="px-3 py-1.5 rounded-xl bg-white hover:bg-amber-100 border border-amber-300 text-amber-900 font-extrabold cursor-pointer"
+          >
+            Mulai Baru
+          </button>
+        </div>
+      )}
+
+      {activeServerJobs.length > 0 && (
+        <div className="p-3.5 rounded-2xl bg-sky-50 border border-sky-200 text-sky-950 text-xs font-semibold">
+          Videomu sedang diproses di server ({activeServerJobs.length} antrean aktif). Aman kalau halaman di-refresh atau tab tertutup—hasilnya otomatis masuk ke akunmu di Proyek Saya.
+        </div>
+      )}
+
       <WizardProgress
         currentStep={step}
         maxVisitedStep={maxVisitedStep}
@@ -198,7 +373,18 @@ export const AnimationWizard: React.FC<AnimationWizardProps> = ({
           existingScenes={existingScenes}
           totalCreditsSpent={totalCreditsSpent}
           onBackToStep={(target) => goToStep(target)}
-          onProjectSaved={onProjectSaved}
+          resumedJob={activeServerJobs.find((j) => j.job_type === 'single') || null}
+          onProjectSaved={(saved) => {
+            if (draftStorageKey) {
+              try {
+                localStorage.removeItem(draftStorageKey);
+              } catch {
+                // ignore
+              }
+            }
+            setRestoredFromDraft(false);
+            onProjectSaved(saved);
+          }}
           onContinueNextScene={handleContinue}
           onSessionExpired={onSessionExpired}
         />
