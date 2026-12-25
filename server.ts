@@ -46,6 +46,9 @@ const SSO_AUD = 'animasi.qiza.my.id';
 export interface QizaStudentProfile {
   user_id: string;
   email?: string;
+  role?: string;
+  is_admin?: boolean;
+  is_unlimited?: boolean;
   name: string;
   jenjang?: string;
   kelas?: string;
@@ -53,6 +56,17 @@ export interface QizaStudentProfile {
   credits: number;
   isUnlimited?: boolean;
   isAdmin?: boolean;
+}
+
+export function isPortalCreditsEnabled(): boolean {
+  return (
+    process.env.USE_PORTAL_CREDITS === 'true' &&
+    Boolean((process.env.QIZA_INTERNAL_API_SECRET || '').trim())
+  );
+}
+
+function getPortalInternalSecret(): string {
+  return (process.env.QIZA_INTERNAL_API_SECRET || '').trim();
 }
 
 function parseCsvEnvSet(rawValue: string | undefined, lowercase = false): Set<string> {
@@ -69,6 +83,12 @@ export function hasUnlimitedCredits(
   user?: (Partial<QizaStudentProfile> & { id?: string }) | null
 ): boolean {
   if (!user) return false;
+  if (user.is_unlimited === true || user.isUnlimited === true) {
+    return true;
+  }
+  if (String(user.role || '').trim().toUpperCase() === 'ADMIN') {
+    return true;
+  }
   if (String(user.plan || '').trim().toLowerCase() === 'admin') {
     return true;
   }
@@ -488,6 +508,9 @@ app.post('/api/sso/validate', async (req: Request, res: Response) => {
     const student: QizaStudentProfile = {
       user_id: String(rawUser.user_id || rawUser.id || rawUser.sub || ''),
       email: typeof rawEmail === 'string' && rawEmail.trim() ? rawEmail.trim().toLowerCase() : undefined,
+      role: typeof rawUser.role === 'string' ? rawUser.role.trim().toUpperCase() : undefined,
+      is_admin: typeof rawUser.is_admin === 'boolean' ? rawUser.is_admin : undefined,
+      is_unlimited: typeof rawUser.is_unlimited === 'boolean' ? rawUser.is_unlimited : undefined,
       name: String(rawUser.name || rawUser.full_name || 'Siswa Kelas Qiza'),
       jenjang: rawUser.jenjang ? String(rawUser.jenjang) : undefined,
       kelas: rawUser.kelas ? String(rawUser.kelas) : undefined,
@@ -612,6 +635,12 @@ export function hasAdminAccess(
   const adminKey = (process.env.ADMIN_DIAGNOSTIC_KEY || '').trim();
   const headerKey = req ? String(req.headers['x-admin-key'] || '').trim() : '';
   if (adminKey && headerKey && headerKey === adminKey) {
+    return true;
+  }
+  if (user?.is_admin === true || user?.isAdmin === true) {
+    return true;
+  }
+  if (String(user?.role || '').trim().toUpperCase() === 'ADMIN') {
     return true;
   }
   if (String(user?.plan || '').trim().toLowerCase() === 'admin') {
@@ -1504,7 +1533,96 @@ const memCreditLedger = new Map<
   { id: string; userId: string; idempotencyKey: string; jobId: string; cost: number; status: string; refunded: boolean }
 >();
 
+async function fetchPortalCreditsBalance(userId: string): Promise<{
+  credits: number;
+  is_unlimited?: boolean;
+  is_admin?: boolean;
+}> {
+  const res = await fetch(
+    `${QIZA_PORTAL_URL}/api/internal/credits/balance?user_id=${encodeURIComponent(userId)}`,
+    {
+      method: 'GET',
+      headers: { 'X-Qiza-Service-Secret': getPortalInternalSecret() },
+      signal: AbortSignal.timeout(5000)
+    }
+  );
+  const data = (await res.json().catch(() => ({}))) as Record<string, any>;
+  if (!res.ok) {
+    throw new Error(data?.error || `Portal balance HTTP ${res.status}`);
+  }
+  return {
+    credits: Number(data.credits ?? 0),
+    is_unlimited: typeof data.is_unlimited === 'boolean' ? data.is_unlimited : undefined,
+    is_admin: typeof data.is_admin === 'boolean' ? data.is_admin : undefined
+  };
+}
+
+async function callPortalCreditsDeduct(params: {
+  userId: string;
+  amount: number;
+  referenceId: string;
+  description: string;
+}): Promise<{ ok: boolean; balance: number; insufficient?: boolean }> {
+  const res = await fetch(`${QIZA_PORTAL_URL}/api/internal/credits/deduct`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'X-Qiza-Service-Secret': getPortalInternalSecret()
+    },
+    body: JSON.stringify({
+      user_id: params.userId,
+      app_slug: APP_SLUG,
+      amount: params.amount,
+      reference_id: params.referenceId,
+      description: params.description
+    }),
+    signal: AbortSignal.timeout(5000)
+  });
+  const data = (await res.json().catch(() => ({}))) as Record<string, any>;
+  if (res.status === 402) {
+    return { ok: false, balance: Number(data.balance ?? 0), insufficient: true };
+  }
+  if (!res.ok || data.success !== true) {
+    throw new Error(data?.error || `Portal deduct HTTP ${res.status}`);
+  }
+  return { ok: true, balance: Number(data.balance ?? 0) };
+}
+
+async function callPortalCreditsRefund(params: {
+  userId: string;
+  amount: number;
+  referenceId: string;
+  originalReferenceId: string;
+  reason: string;
+}): Promise<{ ok: boolean; balance: number }> {
+  const res = await fetch(`${QIZA_PORTAL_URL}/api/internal/credits/refund`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'X-Qiza-Service-Secret': getPortalInternalSecret()
+    },
+    body: JSON.stringify({
+      user_id: params.userId,
+      app_slug: APP_SLUG,
+      amount: params.amount,
+      reference_id: params.referenceId,
+      original_reference_id: params.originalReferenceId,
+      reason: params.reason
+    }),
+    signal: AbortSignal.timeout(5000)
+  });
+  const data = (await res.json().catch(() => ({}))) as Record<string, any>;
+  if (!res.ok || data.success !== true) {
+    throw new Error(data?.error || `Portal refund HTTP ${res.status}`);
+  }
+  return { ok: true, balance: Number(data.balance ?? 0) };
+}
+
 async function ensureCreditAccount(userId: string, initialCredits: number): Promise<number> {
+  if (isPortalCreditsEnabled()) {
+    const portalBal = await fetchPortalCreditsBalance(userId);
+    return portalBal.credits;
+  }
   const safeInitial = Math.max(0, Math.floor(Number(initialCredits || 0)));
   if (!pool) {
     if (!memCreditAccounts.has(userId)) {
@@ -1540,7 +1658,9 @@ async function deductCreditsAtomic(params: {
   unlimitedBypass?: boolean;
 }> {
   const cost = Math.max(0, Math.floor(params.cost));
-  const currentBalance = await ensureCreditAccount(params.userId, params.initialCredits);
+  const currentBalance = await ensureCreditAccount(params.userId, params.initialCredits).catch(
+    () => Math.max(0, Math.floor(Number(params.initialCredits || 0)))
+  );
 
   if (params.isUnlimited) {
     if (!pool) {
@@ -1549,7 +1669,7 @@ async function deductCreditsAtomic(params: {
           return {
             ok: true,
             ledgerId: row.id,
-            balanceAfter: memCreditAccounts.get(params.userId) ?? currentBalance,
+            balanceAfter: currentBalance,
             alreadyExists: true,
             existingJobId: row.jobId,
             unlimitedBypass: true
@@ -1569,7 +1689,7 @@ async function deductCreditsAtomic(params: {
       return {
         ok: true,
         ledgerId,
-        balanceAfter: memCreditAccounts.get(params.userId) ?? currentBalance,
+        balanceAfter: currentBalance,
         unlimitedBypass: true
       };
     }
@@ -1614,6 +1734,42 @@ async function deductCreditsAtomic(params: {
   }
 
   if (!pool) {
+    if (isPortalCreditsEnabled()) {
+      const existing = Array.from(memCreditLedger.values()).find(
+        (r) => r.idempotencyKey === params.idempotencyKey
+      );
+      if (existing) {
+        const bal = await fetchPortalCreditsBalance(params.userId).catch(() => ({ credits: currentBalance }));
+        return {
+          ok: true,
+          ledgerId: existing.id,
+          balanceAfter: bal.credits,
+          alreadyExists: true,
+          existingJobId: existing.jobId
+        };
+      }
+      const portalRes = await callPortalCreditsDeduct({
+        userId: params.userId,
+        amount: cost,
+        referenceId: `deduct:${params.idempotencyKey}`,
+        description: `Pemakaian Animasi AI (${cost} Kredit)`
+      });
+      if (!portalRes.ok) {
+        return { ok: false, ledgerId: '', balanceAfter: portalRes.balance };
+      }
+      const ledgerId = crypto.randomUUID();
+      memCreditLedger.set(ledgerId, {
+        id: ledgerId,
+        userId: params.userId,
+        idempotencyKey: params.idempotencyKey,
+        jobId: '',
+        cost,
+        status: 'deducted',
+        refunded: false
+      });
+      return { ok: true, ledgerId, balanceAfter: portalRes.balance };
+    }
+
     for (const row of memCreditLedger.values()) {
       if (row.idempotencyKey === params.idempotencyKey) {
         return {
@@ -1642,6 +1798,39 @@ async function deductCreditsAtomic(params: {
       refunded: false
     });
     return { ok: true, ledgerId, balanceAfter: nextBalance };
+  }
+
+  if (isPortalCreditsEnabled()) {
+    const existingRes = await pool.query(
+      `SELECT id, job_id FROM qiza_animasi_credit_ledger WHERE idempotency_key = $1`,
+      [params.idempotencyKey]
+    );
+    if (existingRes.rows.length > 0) {
+      const bal = await fetchPortalCreditsBalance(params.userId).catch(() => ({ credits: currentBalance }));
+      return {
+        ok: true,
+        ledgerId: existingRes.rows[0].id,
+        balanceAfter: bal.credits,
+        alreadyExists: true,
+        existingJobId: existingRes.rows[0].job_id || undefined
+      };
+    }
+    const portalRes = await callPortalCreditsDeduct({
+      userId: params.userId,
+      amount: cost,
+      referenceId: `deduct:${params.idempotencyKey}`,
+      description: `Pemakaian Animasi AI (${cost} Kredit)`
+    });
+    if (!portalRes.ok) {
+      return { ok: false, ledgerId: '', balanceAfter: portalRes.balance };
+    }
+    const ledgerId = crypto.randomUUID();
+    await pool.query(
+      `INSERT INTO qiza_animasi_credit_ledger (id, user_id, idempotency_key, cost, status, refunded)
+       VALUES ($1, $2, $3, $4, 'deducted', FALSE)`,
+      [ledgerId, params.userId, params.idempotencyKey, cost]
+    );
+    return { ok: true, ledgerId, balanceAfter: portalRes.balance };
   }
 
   const client = await pool.connect();
@@ -1724,7 +1913,103 @@ async function refundLedgerOnce(params: {
   ledgerId?: string;
   jobId?: string;
   refId?: string;
-}): Promise<{ refunded: boolean; balanceAfter: number }> {
+}): Promise<{ refunded: boolean; balanceAfter: number; refundPending?: boolean }> {
+  if (isPortalCreditsEnabled()) {
+    if (!pool) {
+      for (const row of memCreditLedger.values()) {
+        const matches =
+          (params.ledgerId && row.id === params.ledgerId) ||
+          (params.jobId && row.userId === params.userId && row.jobId === params.jobId);
+        if (matches) {
+          if (row.refunded || row.status === 'unlimited_bypass' || row.cost <= 0) {
+            return { refunded: false, balanceAfter: 0 };
+          }
+          try {
+            const pRef = await callPortalCreditsRefund({
+              userId: params.userId,
+              amount: row.cost,
+              referenceId: `refund:${row.id}`,
+              originalReferenceId: `deduct:${row.idempotencyKey}`,
+              reason: `Pengembalian otomatis gagal render (${params.jobId || row.id})`
+            });
+            row.refunded = true;
+            row.status = 'refunded';
+            return { refunded: true, balanceAfter: pRef.balance };
+          } catch (err: any) {
+            row.status = 'refund_pending';
+            void sendAdminTelegramAlert({
+              refId: params.refId || `ERR-RFND-${row.id.slice(0, 6).toUpperCase()}`,
+              source: 'backend',
+              route: 'PORTAL_REFUND',
+              creatorId: params.userId,
+              jobId: params.jobId || row.jobId,
+              httpStatus: 502,
+              code: 'PORTAL_REFUND_PENDING',
+              errorInternal: `Portal refund gagal, masuk antrean refund_pending: ${err?.message || err}`,
+              deductionStatus: 'refund_pending',
+              refunded: false
+            });
+            return { refunded: false, balanceAfter: 0, refundPending: true };
+          }
+        }
+      }
+      return { refunded: false, balanceAfter: 0 };
+    }
+
+    const findRes = params.ledgerId
+      ? await pool.query(
+          `SELECT id, idempotency_key, job_id, cost, status, refunded
+           FROM qiza_animasi_credit_ledger WHERE id = $1 LIMIT 1`,
+          [params.ledgerId]
+        )
+      : await pool.query(
+          `SELECT id, idempotency_key, job_id, cost, status, refunded
+           FROM qiza_animasi_credit_ledger WHERE user_id = $1 AND job_id = $2 LIMIT 1`,
+          [params.userId, params.jobId || '']
+        );
+    const row = findRes.rows[0];
+    if (!row || row.refunded || row.status === 'unlimited_bypass' || Number(row.cost || 0) <= 0) {
+      return { refunded: false, balanceAfter: 0 };
+    }
+    const cost = Number(row.cost);
+    try {
+      const pRef = await callPortalCreditsRefund({
+        userId: params.userId,
+        amount: cost,
+        referenceId: `refund:${row.id}`,
+        originalReferenceId: `deduct:${row.idempotency_key}`,
+        reason: `Pengembalian otomatis gagal render (${params.jobId || row.job_id || row.id})`
+      });
+      await pool.query(
+        `UPDATE qiza_animasi_credit_ledger
+         SET refunded = TRUE, status = 'refunded', ref_id = COALESCE($2, ref_id), updated_at = NOW()
+         WHERE id = $1`,
+        [row.id, params.refId || null]
+      );
+      return { refunded: true, balanceAfter: pRef.balance };
+    } catch (err: any) {
+      await pool.query(
+        `UPDATE qiza_animasi_credit_ledger
+         SET status = 'refund_pending', ref_id = COALESCE($2, ref_id), updated_at = NOW()
+         WHERE id = $1 AND refunded = FALSE`,
+        [row.id, params.refId || null]
+      );
+      void sendAdminTelegramAlert({
+        refId: params.refId || `ERR-RFND-${String(row.id).slice(0, 6).toUpperCase()}`,
+        source: 'backend',
+        route: 'PORTAL_REFUND',
+        creatorId: params.userId,
+        jobId: params.jobId || row.job_id || undefined,
+        httpStatus: 502,
+        code: 'PORTAL_REFUND_PENDING',
+        errorInternal: `Portal refund gagal, masuk antrean refund_pending: ${err?.message || err}`,
+        deductionStatus: 'refund_pending',
+        refunded: false
+      });
+      return { refunded: false, balanceAfter: 0, refundPending: true };
+    }
+  }
+
   if (!pool) {
     for (const row of memCreditLedger.values()) {
       const matches =
@@ -3668,6 +3953,35 @@ export async function reconcilePendingJobs(): Promise<number> {
         console.warn(`[Reconciler] Gagal poll job ${job.job_id}:`, err?.message || String(err));
       }
     }
+
+    if (isPortalCreditsEnabled()) {
+      const processedJobIds = new Set(pending.map((p) => p.job_id));
+      let pendingRefunds: Array<{ id: string; userId: string; jobId: string }> = [];
+      if (!pool) {
+        pendingRefunds = Array.from(memCreditLedger.values())
+          .filter((r) => r.status === 'refund_pending' && !r.refunded && !processedJobIds.has(r.jobId))
+          .slice(0, 5)
+          .map((r) => ({ id: r.id, userId: r.userId, jobId: r.jobId }));
+      } else {
+        const refRes = await pool.query(
+          `SELECT id, user_id, job_id FROM qiza_animasi_credit_ledger
+           WHERE status = 'refund_pending' AND refunded = FALSE
+           ORDER BY updated_at ASC LIMIT 5`
+        );
+        pendingRefunds = refRes.rows
+          .filter((r: any) => !processedJobIds.has(String(r.job_id || '')))
+          .map((r: any) => ({
+            id: String(r.id),
+            userId: String(r.user_id),
+            jobId: String(r.job_id || '')
+          }));
+      }
+      for (const pr of pendingRefunds) {
+        await refundLedgerOnce({ userId: pr.userId, ledgerId: pr.id, jobId: pr.jobId }).catch(
+          () => {}
+        );
+      }
+    }
   } finally {
     isReconcilingJobs = false;
   }
@@ -4362,6 +4676,10 @@ async function startServer() {
   }
 
   startJobReconciler();
+
+  console.log(
+    `[Credits] Mode: ${isPortalCreditsEnabled() ? 'PORTAL_CENTRAL' : 'LOCAL_LEGACY'}`
+  );
 
   app.listen(PORT, '0.0.0.0', () => {
     console.log(
