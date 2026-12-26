@@ -17,7 +17,13 @@ import {
   VideoAspectRatio,
   VideoDuration
 } from '../types';
-import { listMyStudioJobs } from '../services/studioApi';
+import {
+  clearPendingSubmissionMarker,
+  listMyStudioJobs,
+  PendingSubmissionMarker,
+  readPendingSubmissionMarker,
+  setActiveStudioUserId
+} from '../services/studioApi';
 import {
   DEFAULT_STORY_DNA,
   GENRE_MOOD_LABELS,
@@ -84,6 +90,9 @@ export const AnimationWizard: React.FC<AnimationWizardProps> = ({
   const [initialDraft] = useState<Record<string, any> | null>(() => readSavedDraft());
   const [restoredFromDraft, setRestoredFromDraft] = useState(() => Boolean(initialDraft));
   const [activeServerJobs, setActiveServerJobs] = useState<PersistedStudioJob[]>([]);
+  const [pendingSubmission, setPendingSubmission] = useState<PendingSubmissionMarker | null>(() =>
+    readPendingSubmissionMarker(studentId)
+  );
 
   const [step, setStep] = useState<WizardStep>(() => {
     const s = Number(initialDraft?.currentStep);
@@ -192,21 +201,43 @@ export const AnimationWizard: React.FC<AnimationWizardProps> = ({
     activeServerJobs
   ]);
 
-  // Check active server-side jobs on mount/reload so polling re-attaches cleanly
+  // Check active server-side jobs on mount/reload and poll until submitting/queued/processing jobs settle
   useEffect(() => {
-    if (!studentId) return;
+    setActiveStudioUserId(studentId);
+    if (!studentId) {
+      setPendingSubmission(null);
+      return;
+    }
     let cancelled = false;
-    void listMyStudioJobs()
-      .then(({ jobs }) => {
+    let timer: number | null = null;
+
+    const refreshActiveJobs = async () => {
+      try {
+        const { jobs } = await listMyStudioJobs();
         if (cancelled) return;
         const active = (jobs || []).filter(
-          (j) => j.status === 'queued' || j.status === 'processing'
+          (j) => j.status === 'submitting' || j.status === 'queued' || j.status === 'processing'
         );
         setActiveServerJobs(active);
-      })
-      .catch(() => {});
+        const marker = readPendingSubmissionMarker(studentId);
+        if (active.length > 0 && marker) {
+          clearPendingSubmissionMarker(studentId);
+          setPendingSubmission(null);
+        } else {
+          setPendingSubmission(marker);
+        }
+        if (!cancelled && (active.length > 0 || marker)) {
+          timer = window.setTimeout(() => void refreshActiveJobs(), 4000);
+        }
+      } catch {
+        // ignore transient polling error
+      }
+    };
+
+    void refreshActiveJobs();
     return () => {
       cancelled = true;
+      if (timer !== null) window.clearTimeout(timer);
     };
   }, [studentId]);
 
@@ -288,9 +319,11 @@ export const AnimationWizard: React.FC<AnimationWizardProps> = ({
         </div>
       )}
 
-      {activeServerJobs.length > 0 && (
+      {(pendingSubmission || activeServerJobs.length > 0) && (
         <div className="p-3.5 rounded-2xl bg-sky-50 border border-sky-200 text-sky-950 text-xs font-semibold">
-          Videomu sedang diproses di server ({activeServerJobs.length} antrean aktif). Aman kalau halaman di-refresh atau tab tertutup—hasilnya otomatis masuk ke akunmu di Proyek Saya.
+          {pendingSubmission || activeServerJobs.some((j) => j.status === 'submitting')
+            ? 'Proses videomu sebelumnya sedang dicek/dilanjutkan di server. Jika gagal sebelum tercatat, kredit otomatis dikembalikan.'
+            : `Videomu sedang diproses di server (${activeServerJobs.length} antrean aktif). Aman kalau halaman di-refresh atau tab tertutup—hasilnya otomatis masuk ke akunmu di Proyek Saya.`}
         </div>
       )}
 

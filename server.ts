@@ -1264,7 +1264,7 @@ export interface PersistedJobRecord {
   project_id?: string | null;
   scene_index?: number | null;
   job_type: 'single' | 'episode_scene' | 'merge';
-  status: 'queued' | 'processing' | 'completed' | 'failed';
+  status: 'submitting' | 'queued' | 'processing' | 'completed' | 'failed';
   idea?: string | null;
   title?: string | null;
   style?: string | null;
@@ -1940,7 +1940,7 @@ function sanitizeStudioError(params: {
 const memCreditAccounts = new Map<string, number>();
 const memCreditLedger = new Map<
   string,
-  { id: string; userId: string; idempotencyKey: string; jobId: string; cost: number; status: string; refunded: boolean }
+  { id: string; userId: string; idempotencyKey: string; jobId: string; cost: number; status: string; refunded: boolean; createdAt?: number }
 >();
 
 async function fetchPortalCreditsBalance(userId: string): Promise<{
@@ -2094,7 +2094,8 @@ async function deductCreditsAtomic(params: {
         jobId: '',
         cost: 0,
         status: 'unlimited_bypass',
-        refunded: false
+        refunded: false,
+        createdAt: Date.now()
       });
       return {
         ok: true,
@@ -3356,6 +3357,7 @@ app.post('/api/studio/prompts/enhance', requireQizaSession, async (req: Request,
     }
 
     const parsed = attemptResult.parsed;
+    await attachJobIdToLedger(deduction.ledgerId, `enhance:${deduction.ledgerId}`).catch(() => {});
     if (attemptResult.retriesAttempted > 0) {
       recordAutoResolvedEvent({
         route: 'POST /api/studio/prompts/enhance',
@@ -3940,6 +3942,7 @@ app.post('/api/studio/episodes/storyboard', requireQizaSession, async (req: Requ
       detail: `Storyboard (${sceneCount} adegan) berhasil setelah ${totalSceneRetries}x auto-retry tanpa beban kredit ganda.`
     });
   }
+  await attachJobIdToLedger(deduction.ledgerId, `storyboard:${deduction.ledgerId}`).catch(() => {});
 
   return res.json({
     title: episodeTitle || 'Episode Animasi',
@@ -3987,7 +3990,7 @@ async function upsertPersistedJob(record: {
   project_id?: string | null;
   scene_index?: number | null;
   job_type: 'single' | 'episode_scene' | 'merge';
-  status: 'queued' | 'processing' | 'completed' | 'failed';
+  status: 'submitting' | 'queued' | 'processing' | 'completed' | 'failed';
   idea?: string | null;
   title?: string | null;
   style?: string | null;
@@ -4055,6 +4058,29 @@ async function upsertPersistedJob(record: {
     ]
   );
   return (res.rows[0] as PersistedJobRecord) || full;
+}
+
+async function promotePendingJob(
+  pendingJobId: string,
+  realJobId: string,
+  status: 'queued' | 'processing' | 'completed' | 'failed'
+): Promise<boolean> {
+  const mem = memJobsMap.get(pendingJobId);
+  if (mem) {
+    memJobsMap.delete(pendingJobId);
+    mem.job_id = realJobId;
+    mem.status = status;
+    mem.updated_at = new Date().toISOString();
+    memJobsMap.set(realJobId, mem);
+  }
+  if (!pool) return Boolean(mem);
+  const res = await pool.query(
+    `UPDATE qiza_animasi_jobs
+     SET job_id = $2, status = $3, updated_at = NOW()
+     WHERE job_id = $1 AND status = 'submitting'`,
+    [pendingJobId, realJobId, status]
+  );
+  return (res.rowCount || 0) > 0;
 }
 
 async function getPersistedJobById(jobId: string): Promise<PersistedJobRecord | null> {
@@ -4407,6 +4433,143 @@ export async function reconcilePendingJobs(): Promise<number> {
       }
     }
 
+    // Orphan-Debit Reaper: clean up stuck 'submitting' jobs (>3m, <24h) and dangling VIDEO debits
+    const orphanCutoffIso = new Date(Date.now() - 3 * 60 * 1000).toISOString();
+    const orphanCutoffMs = Date.now() - 3 * 60 * 1000;
+    const minWindowMs = Date.now() - 24 * 60 * 60 * 1000;
+    const minVideoRenderCost = Math.max(1, Math.floor(CREDIT_COSTS.RENDER_VIDEO_8S));
+
+    let stuckSubmitting: PersistedJobRecord[] = [];
+    if (!pool) {
+      stuckSubmitting = Array.from(memJobsMap.values())
+        .filter(
+          (j) =>
+            j.status === 'submitting' &&
+            j.job_id.startsWith('pending:') &&
+            j.created_at <= orphanCutoffIso &&
+            j.created_at >= cutoffIso
+        )
+        .slice(0, 10);
+    } else {
+      const subRes = await pool.query(
+        `UPDATE qiza_animasi_jobs
+         SET status = 'failed',
+             error_user = 'Proses terputus sebelum job tercatat. Kredit otomatis dikembalikan.',
+             updated_at = NOW()
+         WHERE job_id IN (
+           SELECT job_id FROM qiza_animasi_jobs
+           WHERE status = 'submitting'
+             AND job_id LIKE 'pending:%'
+             AND created_at <= NOW() - INTERVAL '3 minutes'
+             AND created_at >= NOW() - INTERVAL '24 hours'
+           ORDER BY created_at ASC
+           LIMIT 10
+           FOR UPDATE SKIP LOCKED
+         )
+         RETURNING *`
+      );
+      stuckSubmitting = subRes.rows as PersistedJobRecord[];
+    }
+
+    for (const job of stuckSubmitting) {
+      processed += 1;
+      const refund = await refundLedgerOnce({
+        userId: job.creator_id,
+        ledgerId: job.credit_ledger_id || undefined,
+        jobId: job.job_id
+      }).catch(() => ({ refunded: false, balanceAfter: 0 }));
+      const sanitized = sanitizeStudioError({
+        route: 'RECONCILER orphan_submitting',
+        source: 'reconciler',
+        userId: job.creator_id,
+        userName: job.user_name || undefined,
+        jobId: job.job_id,
+        style: job.style || undefined,
+        status: 504,
+        rawBody: 'Proses terputus sebelum job tercatat di server video.',
+        refunded: refund.refunded,
+        deductionStatus: refund.refunded ? 'refunded' : 'already_refunded_or_zero'
+      });
+      await markPersistedJobFailed({
+        jobId: job.job_id,
+        errorUser: 'Proses terputus sebelum job tercatat. Kredit otomatis dikembalikan.',
+        errorInternal: sanitized.rawError,
+        refId: sanitized.body.refId,
+        refunded: sanitized.body.refunded
+      }).catch(() => {});
+    }
+
+    let orphanLedgers: Array<{ id: string; userId: string; jobId: string | null }> = [];
+    if (!pool) {
+      orphanLedgers = Array.from(memCreditLedger.values())
+        .filter((r) => {
+          const ts = r.createdAt ?? Date.now();
+          if (ts > orphanCutoffMs || ts < minWindowMs) return false;
+          if (r.cost < minVideoRenderCost || r.refunded) return false;
+          if (r.status === 'unlimited_bypass' || r.status === 'refund_pending' || r.status === 'refunded') {
+            return false;
+          }
+          if (r.idempotencyKey.startsWith('enhance:') || r.idempotencyKey.startsWith('storyboard:')) {
+            return false;
+          }
+          if (!r.jobId || r.jobId.startsWith('pending:')) return true;
+          if (r.jobId.startsWith('enhance:') || r.jobId.startsWith('storyboard:')) return false;
+          return !memJobsMap.has(r.jobId);
+        })
+        .slice(0, 10)
+        .map((r) => ({ id: r.id, userId: r.userId, jobId: r.jobId || null }));
+    } else {
+      const orphRes = await pool.query(
+        `SELECT l.id, l.user_id, l.job_id
+         FROM qiza_animasi_credit_ledger l
+         WHERE l.cost >= $1
+           AND l.refunded = FALSE
+           AND l.status NOT IN ('unlimited_bypass', 'refund_pending', 'refunded')
+           AND l.idempotency_key NOT LIKE 'enhance:%'
+           AND l.idempotency_key NOT LIKE 'storyboard:%'
+           AND l.created_at <= NOW() - INTERVAL '3 minutes'
+           AND l.created_at >= NOW() - INTERVAL '24 hours'
+           AND (
+             l.job_id IS NULL
+             OR l.job_id LIKE 'pending:%'
+             OR (
+               l.job_id NOT LIKE 'enhance:%'
+               AND l.job_id NOT LIKE 'storyboard:%'
+               AND NOT EXISTS (SELECT 1 FROM qiza_animasi_jobs j WHERE j.job_id = l.job_id)
+             )
+           )
+         ORDER BY l.created_at ASC
+         LIMIT 10`,
+        [minVideoRenderCost]
+      );
+      orphanLedgers = orphRes.rows.map((r: any) => ({
+        id: String(r.id),
+        userId: String(r.user_id),
+        jobId: r.job_id ? String(r.job_id) : null
+      }));
+    }
+
+    for (const orph of orphanLedgers) {
+      processed += 1;
+      const refund = await refundLedgerOnce({
+        userId: orph.userId,
+        ledgerId: orph.id,
+        jobId: orph.jobId || undefined
+      }).catch(() => ({ refunded: false, balanceAfter: 0 }));
+      if (refund.refunded) {
+        sanitizeStudioError({
+          route: 'RECONCILER orphan_ledger',
+          source: 'reconciler',
+          userId: orph.userId,
+          jobId: orph.jobId || undefined,
+          status: 504,
+          rawBody: `Orphan debit (${orph.id}) tanpa job aktif > 3 menit; kredit dikembalikan otomatis.`,
+          refunded: true,
+          deductionStatus: 'refunded'
+        });
+      }
+    }
+
     if (isPortalCreditsEnabled()) {
       const processedJobIds = new Set(pending.map((p) => p.job_id));
       let pendingRefunds: Array<{ id: string; userId: string; jobId: string }> = [];
@@ -4631,6 +4794,61 @@ app.post('/api/studio/jobs', requireQizaSession, async (req: Request, res: Respo
     return res.status(sanitized.httpStatus).json(sanitized.body);
   }
 
+  // Idempotent replay: if the same idempotencyKey was already submitted (e.g. page refresh),
+  // return the existing tracked job instead of double-charging or creating a duplicate render.
+  if (deduction.alreadyExists) {
+    const existingId = deduction.existingJobId || `pending:${deduction.ledgerId}`;
+    const existingJob = await getPersistedJobById(existingId).catch(() => null);
+    if (existingJob?.status === 'failed') {
+      return res.status(502).json({
+        error: existingJob.error_user || 'Video gagal dibuat.',
+        code: 'PROVIDER_UNAVAILABLE',
+        refId: existingJob.ref_id || 'ERR-REPLAY',
+        refunded: Boolean(existingJob.refunded)
+      });
+    }
+    return res.status(200).json({
+      job: {
+        id: existingJob?.job_id || existingId,
+        status: existingJob?.status || 'submitting',
+        videoUrl: existingJob?.video_url || null
+      },
+      balanceAfter: deduction.balanceAfter,
+      isUnlimited,
+      idempotentReplay: true
+    });
+  }
+
+  const jobType: 'single' | 'episode_scene' | 'merge' =
+    body.jobType === 'episode_scene' || typeof body.sceneIndex === 'number'
+      ? 'episode_scene'
+      : 'single';
+  const pendingJobId = `pending:${deduction.ledgerId}`;
+  const jobMeta = {
+    creator_id: student.user_id,
+    user_name: student.name,
+    project_id: typeof body.projectId === 'string' ? body.projectId.trim() : null,
+    scene_index: typeof body.sceneIndex === 'number' ? body.sceneIndex : null,
+    job_type: jobType,
+    idea: typeof body.idea === 'string' ? body.idea.trim().slice(0, 500) : null,
+    title: typeof body.title === 'string' ? body.title.trim().slice(0, 200) : null,
+    style: typeof body.style === 'string' ? body.style.trim().slice(0, 80) : null,
+    aspect_ratio:
+      body.aspectRatio === 'portrait' || normalizedModel.includes('portrait')
+        ? 'portrait'
+        : 'landscape',
+    prompt: promptText,
+    credit_ledger_id: deduction.ledgerId || null
+  };
+
+  // Track attempt in DB BEFORE calling keeps-api so no debit is ever invisible.
+  await upsertPersistedJob({
+    job_id: pendingJobId,
+    ...jobMeta,
+    status: 'submitting'
+  }).catch(() => {});
+  await attachJobIdToLedger(deduction.ledgerId, pendingJobId).catch(() => {});
+
   const upstreamPayload: Record<string, unknown> = {
     prompt: promptText,
     model: normalizedModel
@@ -4663,7 +4881,8 @@ app.post('/api/studio/jobs', requireQizaSession, async (req: Request, res: Respo
         upstream = await fetch(`${KEEPS_API_URL}/api/v1/jobs`, {
           method: 'POST',
           headers: buildKeepsHeaders({ 'Content-Type': 'application/json' }),
-          body: JSON.stringify(upstreamPayload)
+          body: JSON.stringify(upstreamPayload),
+          signal: AbortSignal.timeout(45_000)
         });
         text = await upstream.text();
         parsed = parseJsonLoose(text);
@@ -4708,7 +4927,7 @@ app.post('/api/studio/jobs', requireQizaSession, async (req: Request, res: Respo
         userId: student.user_id,
         userName: student.name,
         style: typeof body.style === 'string' ? body.style.trim().slice(0, 80) : undefined,
-        jobId: jobId || undefined,
+        jobId: jobId || pendingJobId,
         status: errStatus,
         rawBody: lastErr
           ? undefined
@@ -4722,6 +4941,13 @@ app.post('/api/studio/jobs', requireQizaSession, async (req: Request, res: Respo
         autoRetryCount: retriesAttempted,
         retryOutcome: retriesAttempted > 0 ? 'failed_after_retry' : undefined
       });
+      await markPersistedJobFailed({
+        jobId: pendingJobId,
+        errorUser: sanitized.body.error,
+        errorInternal: sanitized.rawError,
+        refId: sanitized.body.refId,
+        refunded: sanitized.body.refunded
+      }).catch(() => {});
       return res.status(sanitized.httpStatus).json(sanitized.body);
     }
 
@@ -4741,28 +4967,15 @@ app.post('/api/studio/jobs', requireQizaSession, async (req: Request, res: Respo
 
     await attachJobIdToLedger(deduction.ledgerId, jobId).catch(() => {});
 
-    const jobType: 'single' | 'episode_scene' | 'merge' =
-      body.jobType === 'episode_scene' || typeof body.sceneIndex === 'number'
-        ? 'episode_scene'
-        : 'single';
-    await upsertPersistedJob({
-      job_id: jobId,
-      creator_id: student.user_id,
-      user_name: student.name,
-      project_id: typeof body.projectId === 'string' ? body.projectId.trim() : null,
-      scene_index: typeof body.sceneIndex === 'number' ? body.sceneIndex : null,
-      job_type: jobType,
-      status: normalizeJobStatus(rawJob?.status),
-      idea: typeof body.idea === 'string' ? body.idea.trim().slice(0, 500) : null,
-      title: typeof body.title === 'string' ? body.title.trim().slice(0, 200) : null,
-      style: typeof body.style === 'string' ? body.style.trim().slice(0, 80) : null,
-      aspect_ratio:
-        body.aspectRatio === 'portrait' || normalizedModel.includes('portrait')
-          ? 'portrait'
-          : 'landscape',
-      prompt: promptText,
-      credit_ledger_id: deduction.ledgerId || null
-    }).catch(() => {});
+    const nextStatus = normalizeJobStatus(rawJob?.status);
+    const promoted = await promotePendingJob(pendingJobId, jobId, nextStatus).catch(() => false);
+    if (!promoted) {
+      await upsertPersistedJob({
+        job_id: jobId,
+        ...jobMeta,
+        status: nextStatus
+      }).catch(() => {});
+    }
 
     return res.status(upstream.status).json({
       ...parsed,
@@ -4777,11 +4990,19 @@ app.post('/api/studio/jobs', requireQizaSession, async (req: Request, res: Respo
     const sanitized = sanitizeStudioError({
       route: 'POST /api/studio/jobs',
       userId: student.user_id,
+      jobId: pendingJobId,
       status: 502,
       error: err,
       refunded: refund.refunded,
       deductionStatus: refund.refunded ? 'refunded' : 'no_charge_or_already_refunded'
     });
+    await markPersistedJobFailed({
+      jobId: pendingJobId,
+      errorUser: sanitized.body.error,
+      errorInternal: sanitized.rawError,
+      refId: sanitized.body.refId,
+      refunded: sanitized.body.refunded
+    }).catch(() => {});
     return res.status(sanitized.httpStatus).json(sanitized.body);
   }
 });
@@ -5213,6 +5434,25 @@ async function startServer() {
     console.log(
       `[Server] Keeps & Kids AI Animation Studio (animasi.qiza.my.id) berjalan di port ${PORT}`
     );
+  });
+}
+
+export function __seedMemLedgerForTest(entry: {
+  id: string;
+  userId: string;
+  cost: number;
+  createdAt: number;
+  jobId?: string;
+}): void {
+  memCreditLedger.set(entry.id, {
+    id: entry.id,
+    userId: entry.userId,
+    idempotencyKey: `test-idem-${entry.id}`,
+    jobId: entry.jobId ?? '',
+    cost: entry.cost,
+    status: 'deducted',
+    refunded: false,
+    createdAt: entry.createdAt
   });
 }
 

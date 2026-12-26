@@ -185,6 +185,7 @@ export interface EnhanceEpisodeResponse {
 }
 
 export type StudioJobStatus =
+  | 'submitting'
   | 'queued'
   | 'processing'
   | 'completed'
@@ -246,7 +247,7 @@ export interface PersistedStudioJob {
   project_id?: string | null;
   scene_index?: number | null;
   job_type: 'single' | 'episode_scene' | 'merge';
-  status: 'queued' | 'processing' | 'completed' | 'failed';
+  status: 'submitting' | 'queued' | 'processing' | 'completed' | 'failed';
   idea?: string | null;
   title?: string | null;
   style?: string | null;

@@ -491,6 +491,52 @@ export interface CreateStudioJobOptions {
   aspectRatio?: 'landscape' | 'portrait';
 }
 
+const PENDING_SUBMISSION_PREFIX = 'qiza_animasi_pending_submission_';
+let activeStudioUserId = '';
+
+export function setActiveStudioUserId(userId?: string | null): void {
+  activeStudioUserId = String(userId || '').trim();
+}
+
+function getPendingSubmissionKey(userId?: string | null): string | null {
+  const uid = String(userId || activeStudioUserId || '').trim();
+  return uid ? `${PENDING_SUBMISSION_PREFIX}${uid}` : null;
+}
+
+export interface PendingSubmissionMarker {
+  idempotencyKey: string;
+  title: string;
+  startedAt: number;
+}
+
+export function readPendingSubmissionMarker(userId?: string | null): PendingSubmissionMarker | null {
+  const storageKey = getPendingSubmissionKey(userId);
+  if (!storageKey) return null;
+  try {
+    const raw = localStorage.getItem(storageKey);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object' || typeof parsed.startedAt !== 'number') return null;
+    if (Date.now() - parsed.startedAt > 5 * 60 * 1000) {
+      localStorage.removeItem(storageKey);
+      return null;
+    }
+    return parsed as PendingSubmissionMarker;
+  } catch {
+    return null;
+  }
+}
+
+export function clearPendingSubmissionMarker(userId?: string | null): void {
+  const storageKey = getPendingSubmissionKey(userId);
+  if (!storageKey) return;
+  try {
+    localStorage.removeItem(storageKey);
+  } catch {
+    // ignore
+  }
+}
+
 export async function createStudioJob(
   prompt: string,
   model: string,
@@ -534,20 +580,40 @@ export async function createStudioJob(
       ? crypto.randomUUID()
       : `${Date.now()}-${Math.random().toString(36).slice(2)}`);
 
-  const res = await fetch('/api/studio/jobs', {
-    method: 'POST',
-    credentials: 'include',
-    headers: buildHeaders({
-      'Content-Type': 'application/json',
-      'Idempotency-Key': idemKey
-    }),
-    body: JSON.stringify(payload)
-  });
-  const raw = await handleJsonResponse<unknown>(
-    res,
-    'Gagal memulai pembuatan video animasi'
-  );
-  return { job: normalizeStudioJob(raw) };
+  const pendingKey = getPendingSubmissionKey();
+  if (pendingKey) {
+    try {
+      localStorage.setItem(
+        pendingKey,
+        JSON.stringify({
+          idempotencyKey: idemKey,
+          title: options?.title || 'Animasi Qiza',
+          startedAt: Date.now()
+        })
+      );
+    } catch {
+      // ignore storage quota errors
+    }
+  }
+
+  try {
+    const res = await fetch('/api/studio/jobs', {
+      method: 'POST',
+      credentials: 'include',
+      headers: buildHeaders({
+        'Content-Type': 'application/json',
+        'Idempotency-Key': idemKey
+      }),
+      body: JSON.stringify(payload)
+    });
+    const raw = await handleJsonResponse<unknown>(
+      res,
+      'Gagal memulai pembuatan video animasi'
+    );
+    return { job: normalizeStudioJob(raw) };
+  } finally {
+    clearPendingSubmissionMarker();
+  }
 }
 
 export async function getStudioJobStatus(jobId: string): Promise<{ job: StudioJob }> {
