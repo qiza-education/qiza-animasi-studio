@@ -9,6 +9,7 @@
  */
 
 import {
+  AdminBotErrorItem,
   AdminVideoItem,
   AnimationProject,
   EnhanceEpisodePayload,
@@ -760,4 +761,42 @@ export async function fetchAdminVideos(
 
 export function getAdminVideoDownloadUrl(id: string): string {
   return `/api/admin/videos/${encodeURIComponent(id)}/download`;
+}
+
+export async function fetchAdminBotErrors(
+  limit = 15,
+  adminKey?: string
+): Promise<{ errors: AdminBotErrorItem[] }> {
+  const extraHeaders: Record<string, string> = {};
+  if (adminKey?.trim()) {
+    extraHeaders['x-admin-key'] = adminKey.trim();
+  }
+  const res = await fetch(`/api/admin/bot/errors?limit=${encodeURIComponent(String(limit))}`, {
+    method: 'GET',
+    credentials: 'include',
+    headers: buildHeaders(extraHeaders)
+  });
+  return handleJsonResponse<{ errors: AdminBotErrorItem[] }>(
+    res,
+    'Gagal memuat log error admin.'
+  );
+}
+
+export async function testAdminTelegramAlert(
+  adminKey?: string
+): Promise<{ ok: boolean; telegramConfigured: boolean; sent: boolean; refId?: string }> {
+  const extraHeaders: Record<string, string> = {};
+  if (adminKey?.trim()) {
+    extraHeaders['x-admin-key'] = adminKey.trim();
+  }
+  const res = await fetch('/api/admin/bot/test-telegram', {
+    method: 'POST',
+    credentials: 'include',
+    headers: buildHeaders(extraHeaders),
+    body: JSON.stringify({})
+  });
+  return handleJsonResponse<{ ok: boolean; telegramConfigured: boolean; sent: boolean; refId?: string }>(
+    res,
+    'Gagal mengirim tes alert Telegram.'
+  );
 }

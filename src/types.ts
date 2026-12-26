@@ -282,6 +282,28 @@ export interface AdminVideoItem {
   source: 'jobs' | 'projects';
 }
 
+export interface AdminBotErrorItem {
+  id: string;
+  ref_id: string;
+  source: string;
+  route: string | null;
+  step: string | null;
+  creator_id: string | null;
+  user_name: string | null;
+  job_id: string | null;
+  http_status: number | null;
+  code: string | null;
+  error_user: string | null;
+  error_internal: string | null;
+  deduction_status: string | null;
+  category: string | null;
+  auto_retry_attempted?: boolean;
+  auto_retry_count?: number;
+  resolution_status: string | null;
+  action_hint: string | null;
+  created_at: string;
+}
+
 export type VoicePreviewPreset =
   | 'anak_ceria'
   | 'narator_dongeng'

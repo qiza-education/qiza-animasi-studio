@@ -227,10 +227,13 @@ async function initializeDatabase(): Promise<void> {
         credit_ledger_id TEXT,
         refunded BOOLEAN NOT NULL DEFAULT FALSE,
         delivered_to_project BOOLEAN NOT NULL DEFAULT FALSE,
+        auto_retry_count INTEGER NOT NULL DEFAULT 0,
         created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
         updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
         completed_at TIMESTAMPTZ
       );
+      ALTER TABLE qiza_animasi_jobs
+        ADD COLUMN IF NOT EXISTS auto_retry_count INTEGER NOT NULL DEFAULT 0;
       CREATE INDEX IF NOT EXISTS idx_qiza_animasi_jobs_creator
         ON qiza_animasi_jobs(creator_id, created_at DESC);
       CREATE INDEX IF NOT EXISTS idx_qiza_animasi_jobs_status
@@ -250,8 +253,23 @@ async function initializeDatabase(): Promise<void> {
         error_user TEXT,
         error_internal TEXT,
         deduction_status TEXT,
+        category TEXT,
+        auto_retry_attempted BOOLEAN NOT NULL DEFAULT FALSE,
+        auto_retry_count INTEGER NOT NULL DEFAULT 0,
+        resolution_status TEXT,
+        action_hint TEXT,
         created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
       );
+      ALTER TABLE qiza_animasi_error_logs
+        ADD COLUMN IF NOT EXISTS category TEXT;
+      ALTER TABLE qiza_animasi_error_logs
+        ADD COLUMN IF NOT EXISTS auto_retry_attempted BOOLEAN NOT NULL DEFAULT FALSE;
+      ALTER TABLE qiza_animasi_error_logs
+        ADD COLUMN IF NOT EXISTS auto_retry_count INTEGER NOT NULL DEFAULT 0;
+      ALTER TABLE qiza_animasi_error_logs
+        ADD COLUMN IF NOT EXISTS resolution_status TEXT;
+      ALTER TABLE qiza_animasi_error_logs
+        ADD COLUMN IF NOT EXISTS action_hint TEXT;
       CREATE INDEX IF NOT EXISTS idx_qiza_animasi_error_logs_created
         ON qiza_animasi_error_logs(created_at DESC);
     `);
@@ -1038,7 +1056,10 @@ app.get('/api/admin/bot/errors', requireAdminAuth, async (req: Request, res: Res
       return res.json({ errors: memErrorLogs.slice(0, limit) });
     }
     const result = await pool.query(
-      `SELECT id, ref_id, source, route, step, creator_id, user_name, job_id, http_status, code, error_user, error_internal, deduction_status, created_at
+      `SELECT id, ref_id, source, route, step, creator_id, user_name, job_id,
+              http_status, code, error_user, error_internal, deduction_status,
+              category, auto_retry_attempted, auto_retry_count, resolution_status, action_hint,
+              created_at
        FROM qiza_animasi_error_logs
        ORDER BY created_at DESC
        LIMIT $1`,
@@ -1048,6 +1069,46 @@ app.get('/api/admin/bot/errors', requireAdminAuth, async (req: Request, res: Res
   } catch (err: any) {
     return res.status(500).json({ error: 'Gagal mengambil daftar error log.' });
   }
+});
+
+app.post('/api/admin/bot/test-telegram', requireAdminAuth, async (req: Request, res: Response) => {
+  const botToken = (process.env.TELEGRAM_BOT_TOKEN || '').trim();
+  const chatId = (process.env.TELEGRAM_CHAT_ID || '').trim();
+  const dryRun = Boolean(req.body?.dryRun);
+  if (!botToken || !chatId) {
+    return res.status(dryRun ? 200 : 503).json({
+      ok: dryRun,
+      telegramConfigured: false,
+      sent: false,
+      message: 'TELEGRAM_BOT_TOKEN atau TELEGRAM_CHAT_ID belum dikonfigurasi.'
+    });
+  }
+  const refId = `TEST-${crypto.randomBytes(2).toString('hex').toUpperCase()}`;
+  const sent = dryRun
+    ? true
+    : await sendAdminTelegramAlert({
+        refId,
+        source: 'backend',
+        route: 'POST /api/admin/bot/test-telegram',
+        creatorId: req.qizaSession?.student.user_id || 'ADMIN_KEY',
+        userName: req.qizaSession?.student.name || 'Admin',
+        httpStatus: 200,
+        code: 'TELEGRAM_TEST',
+        category: 'UNKNOWN_OR_UI_ERROR',
+        autoRetryAttempted: false,
+        autoRetryCount: 0,
+        actionHint: 'Tes koneksi alert Telegram berhasil.',
+        errorInternal: 'Admin triggered Telegram connectivity test.',
+        deductionStatus: 'none',
+        refunded: false,
+        bypassDedup: true
+      });
+  return res.status(sent ? 200 : 502).json({
+    ok: sent,
+    telegramConfigured: true,
+    sent,
+    refId
+  });
 });
 
 app.get('/api/admin/bot/balance', requireAdminAuth, async (req: Request, res: Response) => {
@@ -1217,10 +1278,26 @@ export interface PersistedJobRecord {
   credit_ledger_id?: string | null;
   refunded: boolean;
   delivered_to_project: boolean;
+  auto_retry_count?: number;
   created_at: string;
   updated_at: string;
   completed_at?: string | null;
 }
+
+export type StudioErrorCategory =
+  | 'TRANSIENT_NETWORK'
+  | 'UPSTREAM_CAPTCHA_FAILED'
+  | 'UNUSUAL_ACTIVITY_OR_ACCOUNT'
+  | 'RATE_LIMITED'
+  | 'PROMPT_OR_SCHEMA_FIXABLE'
+  | 'POLICY_OR_CLIENT_INPUT'
+  | 'UNKNOWN_OR_UI_ERROR';
+
+export type ErrorResolutionStatus =
+  | 'resolved_auto'
+  | 'escalated_telegram'
+  | 'user_action_required'
+  | 'telegram_skipped_no_env';
 
 export interface PersistedErrorLogRecord {
   id: string;
@@ -1236,7 +1313,250 @@ export interface PersistedErrorLogRecord {
   error_user?: string | null;
   error_internal?: string | null;
   deduction_status?: string | null;
+  category?: StudioErrorCategory | null;
+  auto_retry_attempted?: boolean;
+  auto_retry_count?: number;
+  resolution_status?: ErrorResolutionStatus | null;
+  action_hint?: string | null;
   created_at: string;
+}
+
+export function classifyStudioError(params: {
+  status?: number;
+  rawText?: string;
+  source?: 'backend' | 'reconciler' | 'frontend';
+}): { category: StudioErrorCategory; retryable: boolean; actionHint: string } {
+  const status = Number(params.status || 0);
+  const lower = String(params.rawText || '').toLowerCase();
+
+  if (
+    lower.includes('failed to obtain recaptcha token') ||
+    lower.includes('recaptcha') ||
+    lower.includes('captcha')
+  ) {
+    return {
+      category: 'UPSTREAM_CAPTCHA_FAILED',
+      retryable: false,
+      actionHint:
+        'Solver reCAPTCHA di Flow2API IdeaPad gagal (sering karena poin YesCaptcha habis) — cek saldo YesCaptcha & log container flow2api di IdeaPad.'
+    };
+  }
+
+  if (
+    lower.includes('unusual_activity') ||
+    lower.includes('public_error_unusual_activity') ||
+    lower.includes('没有可用') ||
+    lower.includes('重新同步 google cookies') ||
+    lower.includes('is_active') ||
+    lower.includes('redirected:about') ||
+    lower.includes('quota') ||
+    (lower.includes('token') &&
+      (lower.includes('exhaust') ||
+        lower.includes('cooldown') ||
+        lower.includes('disable') ||
+        lower.includes('pool') ||
+        lower.includes('expired')))
+  ) {
+    return {
+      category: 'UNUSUAL_ACTIVITY_OR_ACCOUNT',
+      retryable: false,
+      actionHint: 'Cek akun Flow2API di IdeaPad / jalankan flow_autosync atau /refresh.'
+    };
+  }
+
+  if (status === 429 || lower.includes('rate limit') || lower.includes('too many')) {
+    return {
+      category: 'RATE_LIMITED',
+      retryable: true,
+      actionHint: 'Rate limit upstream (429). Tunggu sebentar sebelum coba ulang.'
+    };
+  }
+
+  if (
+    status === 400 ||
+    status === 401 ||
+    status === 402 ||
+    status === 403 ||
+    status === 422 ||
+    lower.includes('insufficient') ||
+    lower.includes('safety') ||
+    lower.includes('policy') ||
+    lower.includes('sso_token_expired')
+  ) {
+    return {
+      category: 'POLICY_OR_CLIENT_INPUT',
+      retryable: false,
+      actionHint:
+        status === 402 || lower.includes('insufficient')
+          ? 'Saldo kredit siswa tidak cukup.'
+          : lower.includes('safety') || lower.includes('policy')
+          ? 'Prompt ditolak filter keamanan; minta siswa ubah kata cerita.'
+          : 'Periksa input atau sesi login siswa.'
+    };
+  }
+
+  if (
+    lower.includes('json') ||
+    lower.includes('unexpected token') ||
+    lower.includes('empty action') ||
+    lower.includes('storyboard') ||
+    lower.includes('parse') ||
+    lower.includes('char limit')
+  ) {
+    return {
+      category: 'PROMPT_OR_SCHEMA_FIXABLE',
+      retryable: true,
+      actionHint: 'Output LLM tidak valid/kosong. Cek respons enhance/storyboard.'
+    };
+  }
+
+  if (
+    status === 502 ||
+    status === 503 ||
+    status === 504 ||
+    status >= 500 ||
+    lower.includes('timeout') ||
+    lower.includes('aborted') ||
+    lower.includes('econnreset') ||
+    lower.includes('econnrefused') ||
+    lower.includes('fetch failed') ||
+    lower.includes('network')
+  ) {
+    return {
+      category: 'TRANSIENT_NETWORK',
+      retryable: true,
+      actionHint: 'Gangguan jaringan/upstream sementara. Cek status keeps-api & koneksi IdeaPad.'
+    };
+  }
+
+  return {
+    category: 'UNKNOWN_OR_UI_ERROR',
+    retryable: false,
+    actionHint:
+      params.source === 'frontend'
+        ? 'Error UI di browser siswa. Cek stack trace & route frontend.'
+        : 'Periksa log server animasi.qiza.my.id untuk detail error.'
+  };
+}
+
+function parseJsonLoose(rawText: string): Record<string, any> {
+  const trimmed = String(rawText || '').trim();
+  if (!trimmed) return {};
+  try {
+    return JSON.parse(trimmed);
+  } catch {
+    const fenced = trimmed.match(/```(?:json)?\s*([\s\S]*?)```/i);
+    if (fenced?.[1]) {
+      try {
+        return JSON.parse(fenced[1].trim());
+      } catch {
+        // continue
+      }
+    }
+    const start = trimmed.indexOf('{');
+    const end = trimmed.lastIndexOf('}');
+    if (start >= 0 && end > start) {
+      try {
+        return JSON.parse(trimmed.slice(start, end + 1));
+      } catch {
+        return {};
+      }
+    }
+    return {};
+  }
+}
+
+async function fetchWithBoundedRetry(params: {
+  url: string;
+  init: RequestInit;
+  maxRetries: number;
+  backoffMs?: number;
+  validateParsed?: (parsed: Record<string, any>, status: number) => boolean;
+}): Promise<{
+  response: globalThis.Response | null;
+  text: string;
+  parsed: Record<string, any>;
+  error: unknown;
+  attempts: number;
+  retriesAttempted: number;
+}> {
+  const maxAttempts = Math.max(1, 1 + Math.min(2, Math.max(0, params.maxRetries)));
+  const backoffMs = params.backoffMs ?? 1200;
+  let lastResponse: globalThis.Response | null = null;
+  let lastText = '';
+  let lastParsed: Record<string, any> = {};
+  let lastError: unknown = null;
+
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    try {
+      const res = await fetch(params.url, params.init);
+      const text = await res.text();
+      const parsed = parseJsonLoose(text);
+      lastResponse = res;
+      lastText = text;
+      lastParsed = parsed;
+      lastError = null;
+
+      const valid =
+        res.ok && (!params.validateParsed || params.validateParsed(parsed, res.status));
+      if (valid) {
+        return {
+          response: res,
+          text,
+          parsed,
+          error: null,
+          attempts: attempt,
+          retriesAttempted: attempt - 1
+        };
+      }
+
+      const rawDetail =
+        Object.keys(parsed).length > 0 ? JSON.stringify(parsed) : text || `HTTP ${res.status}`;
+      const { retryable } = classifyStudioError({
+        status: res.status,
+        rawText: rawDetail
+      });
+      if (!retryable || attempt >= maxAttempts) {
+        return {
+          response: res,
+          text,
+          parsed,
+          error: null,
+          attempts: attempt,
+          retriesAttempted: attempt - 1
+        };
+      }
+    } catch (err) {
+      lastResponse = null;
+      lastText = '';
+      lastParsed = {};
+      lastError = err;
+      const { retryable } = classifyStudioError({
+        status: 502,
+        rawText: (err as any)?.message || String(err)
+      });
+      if (!retryable || attempt >= maxAttempts) {
+        return {
+          response: null,
+          text: '',
+          parsed: {},
+          error: err,
+          attempts: attempt,
+          retriesAttempted: attempt - 1
+        };
+      }
+    }
+    await new Promise((r) => setTimeout(r, backoffMs * attempt));
+  }
+
+  return {
+    response: lastResponse,
+    text: lastText,
+    parsed: lastParsed,
+    error: lastError,
+    attempts: maxAttempts,
+    retriesAttempted: maxAttempts - 1
+  };
 }
 
 const memJobsMap = new Map<string, PersistedJobRecord>();
@@ -1272,9 +1592,15 @@ export interface TelegramAlertPayload {
   action?: string;
   httpStatus?: number;
   code?: string;
+  category?: StudioErrorCategory;
+  autoRetryAttempted?: boolean;
+  autoRetryCount?: number;
+  retryOutcome?: string;
+  actionHint?: string;
   errorInternal: string;
   deductionStatus?: string;
   refunded?: boolean;
+  bypassDedup?: boolean;
 }
 
 export async function sendAdminTelegramAlert(payload: TelegramAlertPayload): Promise<boolean> {
@@ -1289,39 +1615,47 @@ export async function sendAdminTelegramAlert(payload: TelegramAlertPayload): Pro
   }
 
   const now = Date.now();
-  const snippet = scrubSensitiveText(payload.errorInternal).slice(0, 120);
-  const dedupKey = `${payload.source}|${payload.code || ''}|${payload.creatorId || ''}|${snippet}`;
-  const lastSent = TELEGRAM_DEDUP_MAP.get(dedupKey);
-  if (lastSent && now - lastSent < 60_000) {
-    return false;
-  }
-
-  if (now - telegramBurstWindowStart >= 60_000) {
-    telegramBurstWindowStart = now;
-    telegramBurstCount = 0;
-  }
-  if (telegramBurstCount >= 12) {
-    return false;
-  }
-
-  TELEGRAM_DEDUP_MAP.set(dedupKey, now);
-  if (TELEGRAM_DEDUP_MAP.size > 300) {
-    for (const [k, ts] of TELEGRAM_DEDUP_MAP.entries()) {
-      if (now - ts > 120_000) TELEGRAM_DEDUP_MAP.delete(k);
+  if (!payload.bypassDedup) {
+    const snippet = scrubSensitiveText(payload.errorInternal).slice(0, 120);
+    const dedupKey = `${payload.source}|${payload.code || ''}|${payload.creatorId || ''}|${snippet}`;
+    const lastSent = TELEGRAM_DEDUP_MAP.get(dedupKey);
+    if (lastSent && now - lastSent < 60_000) {
+      return false;
     }
+
+    if (now - telegramBurstWindowStart >= 60_000) {
+      telegramBurstWindowStart = now;
+      telegramBurstCount = 0;
+    }
+    if (telegramBurstCount >= 12) {
+      return false;
+    }
+
+    TELEGRAM_DEDUP_MAP.set(dedupKey, now);
+    if (TELEGRAM_DEDUP_MAP.size > 300) {
+      for (const [k, ts] of TELEGRAM_DEDUP_MAP.entries()) {
+        if (now - ts > 120_000) TELEGRAM_DEDUP_MAP.delete(k);
+      }
+    }
+    telegramBurstCount += 1;
   }
-  telegramBurstCount += 1;
+
+  const retrySummary = payload.autoRetryAttempted
+    ? `ya (${payload.autoRetryCount ?? 1}x${payload.retryOutcome ? ` - ${payload.retryOutcome}` : ''})`
+    : `tidak (${payload.autoRetryCount ?? 0}x)`;
 
   const lines = [
     `[QIZA ANIMASI ALERT] ${payload.refId}`,
     `Waktu: ${formatWibTimestamp()}`,
     `Sumber: ${payload.source.toUpperCase()} | Status: ${payload.httpStatus ?? '-'} (${payload.code || 'ERROR'})`,
+    `Kategori: ${payload.category || 'UNKNOWN_OR_UI_ERROR'} | Auto-Retry: ${retrySummary}`,
     `Route/Step: ${payload.route || '-'}${payload.step ? ` / ${payload.step}` : ''}`,
     `Creator: ${payload.userName || '-'} (${payload.creatorId || '-'})`,
     `Job ID: ${payload.jobId || '-'}`,
     payload.style || payload.action ? `Style/Action: ${payload.style || '-'} / ${payload.action || '-'}` : '',
     `Kredit/Refund: ${payload.deductionStatus || '-'} (refunded=${Boolean(payload.refunded)})`,
-    `Detail: ${scrubSensitiveText(payload.errorInternal).slice(0, 1500)}`
+    `Detail: ${scrubSensitiveText(payload.errorInternal).slice(0, 1200)}`,
+    payload.actionHint ? `Saran: ${payload.actionHint}` : ''
   ].filter(Boolean);
 
   const text = lines.join('\n').slice(0, 4000);
@@ -1357,8 +1691,8 @@ async function persistErrorLog(record: PersistedErrorLogRecord): Promise<void> {
   try {
     await pool.query(
       `INSERT INTO qiza_animasi_error_logs
-        (id, ref_id, source, route, step, creator_id, user_name, job_id, http_status, code, error_user, error_internal, deduction_status)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)`,
+        (id, ref_id, source, route, step, creator_id, user_name, job_id, http_status, code, error_user, error_internal, deduction_status, category, auto_retry_attempted, auto_retry_count, resolution_status, action_hint)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18)`,
       [
         record.id,
         record.ref_id,
@@ -1372,12 +1706,54 @@ async function persistErrorLog(record: PersistedErrorLogRecord): Promise<void> {
         record.code ?? null,
         record.error_user ?? null,
         record.error_internal ?? null,
-        record.deduction_status ?? null
+        record.deduction_status ?? null,
+        record.category ?? null,
+        Boolean(record.auto_retry_attempted),
+        Number(record.auto_retry_count || 0),
+        record.resolution_status ?? null,
+        record.action_hint ?? null
       ]
     );
   } catch (err: any) {
     console.warn('[ErrorLog] Gagal simpan log error ke DB:', err?.message || String(err));
   }
+}
+
+function recordAutoResolvedEvent(params: {
+  route: string;
+  source?: 'backend' | 'reconciler' | 'frontend';
+  step?: string;
+  userId?: string;
+  userName?: string;
+  jobId?: string;
+  code?: string;
+  category: StudioErrorCategory;
+  autoRetryCount: number;
+  detail: string;
+  deductionStatus?: string;
+}): void {
+  const refId = `AUTO-${crypto.randomBytes(3).toString('hex').toUpperCase()}`;
+  void persistErrorLog({
+    id: crypto.randomUUID(),
+    ref_id: refId,
+    source: params.source || 'backend',
+    route: params.route,
+    step: params.step || null,
+    creator_id: params.userId || null,
+    user_name: params.userName || null,
+    job_id: params.jobId || null,
+    http_status: 200,
+    code: params.code || 'AUTO_RESOLVED',
+    error_user: null,
+    error_internal: scrubSensitiveText(params.detail),
+    deduction_status: params.deductionStatus || 'single_charge_ok',
+    category: params.category,
+    auto_retry_attempted: true,
+    auto_retry_count: params.autoRetryCount,
+    resolution_status: 'resolved_auto',
+    action_hint: 'Dipulihkan otomatis lewat retry tanpa beban kredit ganda.',
+    created_at: new Date().toISOString()
+  });
 }
 
 function sanitizeStudioError(params: {
@@ -1395,10 +1771,14 @@ function sanitizeStudioError(params: {
   refunded?: boolean;
   deductionStatus?: string;
   skipTelegram?: boolean;
+  autoRetryAttempted?: boolean;
+  autoRetryCount?: number;
+  retryOutcome?: string;
 }): {
   httpStatus: number;
   body: { error: string; code: string; refId: string; refunded: boolean };
   rawError: string;
+  category: StudioErrorCategory;
 } {
   const refId = `ERR-${crypto.randomBytes(3).toString('hex').toUpperCase()}`;
   const rawText = scrubSensitiveText(
@@ -1459,6 +1839,25 @@ function sanitizeStudioError(params: {
   }
 
   const source = params.source || 'backend';
+  const classification = classifyStudioError({
+    status: httpStatus,
+    rawText,
+    source
+  });
+  const isNormalInsufficientCredits = code === 'INSUFFICIENT_CREDITS';
+  const shouldSkipTelegram = Boolean(params.skipTelegram) || isNormalInsufficientCredits;
+  const telegramConfigured = Boolean(
+    (process.env.TELEGRAM_BOT_TOKEN || '').trim() &&
+      (process.env.TELEGRAM_CHAT_ID || '').trim()
+  );
+  const resolutionStatus: ErrorResolutionStatus = isNormalInsufficientCredits
+    ? 'user_action_required'
+    : shouldSkipTelegram || !telegramConfigured
+    ? 'telegram_skipped_no_env'
+    : 'escalated_telegram';
+  const autoRetryAttempted = Boolean(params.autoRetryAttempted);
+  const autoRetryCount = Number(params.autoRetryCount || 0);
+
   const entry: AdminDiagnosticEntry = {
     timestamp: new Date().toISOString(),
     refId,
@@ -1475,7 +1874,7 @@ function sanitizeStudioError(params: {
     ADMIN_DIAGNOSTICS_BUFFER.length = 100;
   }
   console.error(
-    `[Studio Error] ${entry.refId} route=${entry.route} user=${entry.userId || '-'} job=${entry.jobId || '-'} status=${entry.httpStatus} code=${entry.code} detail=${entry.rawError}`
+    `[Studio Error] ${entry.refId} route=${entry.route} cat=${classification.category} retry=${autoRetryCount} res=${resolutionStatus} user=${entry.userId || '-'} job=${entry.jobId || '-'} status=${entry.httpStatus} code=${entry.code} detail=${entry.rawError}`
   );
 
   void persistErrorLog({
@@ -1492,10 +1891,15 @@ function sanitizeStudioError(params: {
     error_user: userMessage,
     error_internal: rawText,
     deduction_status: params.deductionStatus || null,
+    category: classification.category,
+    auto_retry_attempted: autoRetryAttempted,
+    auto_retry_count: autoRetryCount,
+    resolution_status: resolutionStatus,
+    action_hint: classification.actionHint,
     created_at: entry.timestamp
   });
 
-  if (!params.skipTelegram) {
+  if (!shouldSkipTelegram) {
     void sendAdminTelegramAlert({
       refId,
       source,
@@ -1508,6 +1912,11 @@ function sanitizeStudioError(params: {
       action: params.action,
       httpStatus,
       code,
+      category: classification.category,
+      autoRetryAttempted,
+      autoRetryCount,
+      retryOutcome: params.retryOutcome,
+      actionHint: classification.actionHint,
       errorInternal: rawText,
       deductionStatus: params.deductionStatus,
       refunded
@@ -1522,7 +1931,8 @@ function sanitizeStudioError(params: {
       refId,
       refunded
     },
-    rawError: rawText
+    rawError: rawText,
+    category: classification.category
   };
 }
 
@@ -2902,38 +3312,59 @@ app.post('/api/studio/prompts/enhance', requireQizaSession, async (req: Request,
   }
 
   try {
-    const upstream = await fetch(`${KEEPS_API_URL}/api/v1/prompts/enhance`, {
-      method: 'POST',
-      headers: buildKeepsHeaders({ 'Content-Type': 'application/json' }),
-      body: JSON.stringify({
-        ...body,
-        duration,
-        mode,
-        idea: singleShotGuide
-      })
+    const attemptResult = await fetchWithBoundedRetry({
+      url: `${KEEPS_API_URL}/api/v1/prompts/enhance`,
+      init: {
+        method: 'POST',
+        headers: buildKeepsHeaders({ 'Content-Type': 'application/json' }),
+        body: JSON.stringify({
+          ...body,
+          duration,
+          mode,
+          idea: singleShotGuide
+        })
+      },
+      maxRetries: 2,
+      backoffMs: 1200,
+      validateParsed: (p) => Boolean(p && Object.keys(p).length > 0)
     });
 
-    const text = await upstream.text();
-    let parsed: Record<string, any> = {};
-    try {
-      parsed = text ? JSON.parse(text) : {};
-    } catch {
-      parsed = {};
-    }
-
-    if (!upstream.ok) {
+    if (attemptResult.error || !attemptResult.response || !attemptResult.response.ok) {
       const refund = await refundLedgerOnce({
         userId: student.user_id,
         ledgerId: deduction.ledgerId
       }).catch(() => ({ refunded: false, balanceAfter: deduction.balanceAfter }));
+      const errStatus = attemptResult.response ? attemptResult.response.status : 502;
+      const rawErrBody =
+        attemptResult.error ||
+        (Object.keys(attemptResult.parsed).length > 0 ? attemptResult.parsed : attemptResult.text);
       const sanitized = sanitizeStudioError({
         route: 'POST /api/studio/prompts/enhance',
         userId: student.user_id,
-        status: upstream.status,
-        rawBody: parsed && Object.keys(parsed).length > 0 ? parsed : text,
-        refunded: refund.refunded
+        userName: student.name,
+        style,
+        status: errStatus,
+        rawBody: typeof rawErrBody === 'string' || (rawErrBody && !(rawErrBody instanceof Error)) ? rawErrBody : undefined,
+        error: rawErrBody instanceof Error ? rawErrBody : undefined,
+        refunded: refund.refunded,
+        deductionStatus: refund.refunded ? 'refunded' : 'no_charge_or_already_refunded',
+        autoRetryAttempted: attemptResult.retriesAttempted > 0,
+        autoRetryCount: attemptResult.retriesAttempted,
+        retryOutcome: attemptResult.retriesAttempted > 0 ? 'failed_after_retry' : undefined
       });
       return res.status(sanitized.httpStatus).json(sanitized.body);
+    }
+
+    const parsed = attemptResult.parsed;
+    if (attemptResult.retriesAttempted > 0) {
+      recordAutoResolvedEvent({
+        route: 'POST /api/studio/prompts/enhance',
+        userId: student.user_id,
+        userName: student.name,
+        category: 'TRANSIENT_NETWORK',
+        autoRetryCount: attemptResult.retriesAttempted,
+        detail: `Enhance berhasil setelah ${attemptResult.retriesAttempted}x auto-retry tanpa beban kredit ganda.`
+      });
     }
 
     const sb = (parsed.storyboard && typeof parsed.storyboard === 'object'
@@ -3175,6 +3606,7 @@ app.post('/api/studio/episodes/storyboard', requireQizaSession, async (req: Requ
   const usedPacings = new Set<string>();
   let lockedPovMode: '1st' | '3rd' | null = null;
   let lastExclamationOpener = '';
+  let totalSceneRetries = 0;
 
   for (let i = 0; i < sceneCount; i++) {
     const sceneNumber = i + 1;
@@ -3224,10 +3656,9 @@ app.post('/api/studio/episodes/storyboard', requireQizaSession, async (req: Requ
       950
     );
 
-    let upstreamRes: globalThis.Response;
-    let parsed: Record<string, any> = {};
-    try {
-      upstreamRes = await fetch(`${KEEPS_API_URL}/api/v1/prompts/enhance`, {
+    const sceneAttempt = await fetchWithBoundedRetry({
+      url: `${KEEPS_API_URL}/api/v1/prompts/enhance`,
+      init: {
         method: 'POST',
         headers: buildKeepsHeaders({ 'Content-Type': 'application/json' }),
         body: JSON.stringify({
@@ -3239,44 +3670,45 @@ app.post('/api/studio/episodes/storyboard', requireQizaSession, async (req: Requ
           aspectRatio,
           previousCharacterBible: runningBible
         })
-      });
-
-      const text = await upstreamRes.text();
-      try {
-        parsed = text ? JSON.parse(text) : {};
-      } catch {
-        parsed = {};
+      },
+      maxRetries: 2,
+      backoffMs: 1200,
+      validateParsed: (p) => {
+        const candidate = p?.storyboard && typeof p.storyboard === 'object' ? p.storyboard : p;
+        return candidate?.safety_passed === false || Boolean(cleanProseFragment(candidate?.action_beat || candidate?.action));
       }
-    } catch (err: any) {
+    });
+    totalSceneRetries += sceneAttempt.retriesAttempted;
+
+    if (sceneAttempt.error || !sceneAttempt.response || !sceneAttempt.response.ok) {
       const refund = await refundLedgerOnce({
         userId: student.user_id,
         ledgerId: deduction.ledgerId
       }).catch(() => ({ refunded: false, balanceAfter: deduction.balanceAfter }));
+      const errStatus = sceneAttempt.response ? sceneAttempt.response.status : 502;
       const sanitized = sanitizeStudioError({
         route: 'POST /api/studio/episodes/storyboard',
         userId: student.user_id,
-        status: 502,
-        error: err,
-        refunded: refund.refunded
+        userName: student.name,
+        style,
+        status: errStatus,
+        rawBody:
+          sceneAttempt.error
+            ? undefined
+            : Object.keys(sceneAttempt.parsed).length > 0
+            ? sceneAttempt.parsed
+            : sceneAttempt.text,
+        error: sceneAttempt.error || undefined,
+        refunded: refund.refunded,
+        deductionStatus: refund.refunded ? 'refunded' : 'no_charge_or_already_refunded',
+        autoRetryAttempted: totalSceneRetries > 0,
+        autoRetryCount: totalSceneRetries,
+        retryOutcome: totalSceneRetries > 0 ? 'failed_after_retry' : undefined
       });
       return res.status(sanitized.httpStatus).json(sanitized.body);
     }
 
-    if (!upstreamRes.ok) {
-      const refund = await refundLedgerOnce({
-        userId: student.user_id,
-        ledgerId: deduction.ledgerId
-      }).catch(() => ({ refunded: false, balanceAfter: deduction.balanceAfter }));
-      const sanitized = sanitizeStudioError({
-        route: 'POST /api/studio/episodes/storyboard',
-        userId: student.user_id,
-        status: upstreamRes.status,
-        rawBody: parsed,
-        refunded: refund.refunded
-      });
-      return res.status(sanitized.httpStatus).json(sanitized.body);
-    }
-
+    const parsed = sceneAttempt.parsed;
     const sb = (parsed.storyboard && typeof parsed.storyboard === 'object'
       ? parsed.storyboard
       : parsed) as Record<string, any>;
@@ -3309,9 +3741,15 @@ app.post('/api/studio/episodes/storyboard', requireQizaSession, async (req: Requ
       const sanitized = sanitizeStudioError({
         route: 'POST /api/studio/episodes/storyboard',
         userId: student.user_id,
+        userName: student.name,
+        style,
         status: 502,
         rawBody: `Empty action from LLM on scene ${sceneNumber}`,
-        refunded: refund.refunded
+        refunded: refund.refunded,
+        deductionStatus: refund.refunded ? 'refunded' : 'no_charge_or_already_refunded',
+        autoRetryAttempted: totalSceneRetries > 0,
+        autoRetryCount: totalSceneRetries,
+        retryOutcome: totalSceneRetries > 0 ? 'empty_after_retry' : undefined
       });
       return res.status(sanitized.httpStatus).json(sanitized.body);
     }
@@ -3489,6 +3927,17 @@ app.post('/api/studio/episodes/storyboard', requireQizaSession, async (req: Requ
         compiled_veo_prompt: compiledVeoPrompt,
         character_bible: runningBible
       }
+    });
+  }
+
+  if (totalSceneRetries > 0) {
+    recordAutoResolvedEvent({
+      route: 'POST /api/studio/episodes/storyboard',
+      userId: student.user_id,
+      userName: student.name,
+      category: 'TRANSIENT_NETWORK',
+      autoRetryCount: totalSceneRetries,
+      detail: `Storyboard (${sceneCount} adegan) berhasil setelah ${totalSceneRetries}x auto-retry tanpa beban kredit ganda.`
     });
   }
 
@@ -3888,7 +4337,9 @@ export async function reconcilePendingJobs(): Promise<number> {
               status: upstream.status,
               rawBody: parsed && Object.keys(parsed).length > 0 ? parsed : text,
               refunded: refund.refunded,
-              deductionStatus: refund.refunded ? 'refunded' : 'already_refunded_or_zero'
+              deductionStatus: refund.refunded ? 'refunded' : 'already_refunded_or_zero',
+              autoRetryAttempted: Boolean(job.auto_retry_count),
+              autoRetryCount: Number(job.auto_retry_count || 0)
             });
             await markPersistedJobFailed({
               jobId: job.job_id,
@@ -3928,7 +4379,9 @@ export async function reconcilePendingJobs(): Promise<number> {
             status: 502,
             rawBody: jobObj?.error || parsed?.error || 'Job failed in background',
             refunded: refund.refunded,
-            deductionStatus: refund.refunded ? 'refunded' : 'already_refunded_or_zero'
+            deductionStatus: refund.refunded ? 'refunded' : 'already_refunded_or_zero',
+            autoRetryAttempted: Boolean(job.auto_retry_count),
+            autoRetryCount: Number(job.auto_retry_count || 0)
           });
           await markPersistedJobFailed({
             jobId: job.job_id,
@@ -4029,6 +4482,17 @@ app.post('/api/studio/client-errors', requireQizaSession, async (req: Request, r
 
   const refId = `ERR-${crypto.randomBytes(3).toString('hex').toUpperCase()}`;
   const createdAt = new Date().toISOString();
+  const httpStatus = Number.isFinite(Number(req.body?.status)) ? Number(req.body.status) : 0;
+  const errCode = String(req.body?.code || 'CLIENT_UI_ERROR').slice(0, 60);
+  const classification = classifyStudioError({
+    status: httpStatus,
+    rawText: combinedDetail,
+    source: 'frontend'
+  });
+  const telegramConfigured = Boolean(
+    (process.env.TELEGRAM_BOT_TOKEN || '').trim() &&
+      (process.env.TELEGRAM_CHAT_ID || '').trim()
+  );
 
   await persistErrorLog({
     id: crypto.randomUUID(),
@@ -4039,11 +4503,16 @@ app.post('/api/studio/client-errors', requireQizaSession, async (req: Request, r
     creator_id: student.user_id,
     user_name: student.name,
     job_id: jobId || null,
-    http_status: Number.isFinite(Number(req.body?.status)) ? Number(req.body.status) : 0,
-    code: String(req.body?.code || 'CLIENT_UI_ERROR').slice(0, 60),
+    http_status: httpStatus,
+    code: errCode,
     error_user: 'Terjadi kendala pada tampilan studio.',
     error_internal: combinedDetail,
     deduction_status: null,
+    category: classification.category,
+    auto_retry_attempted: false,
+    auto_retry_count: 0,
+    resolution_status: telegramConfigured ? 'escalated_telegram' : 'telegram_skipped_no_env',
+    action_hint: classification.actionHint,
     created_at: createdAt
   });
 
@@ -4057,8 +4526,12 @@ app.post('/api/studio/client-errors', requireQizaSession, async (req: Request, r
     jobId,
     style,
     action,
-    httpStatus: Number.isFinite(Number(req.body?.status)) ? Number(req.body.status) : 0,
-    code: String(req.body?.code || 'CLIENT_UI_ERROR').slice(0, 60),
+    httpStatus,
+    code: errCode,
+    category: classification.category,
+    autoRetryAttempted: false,
+    autoRetryCount: 0,
+    actionHint: classification.actionHint,
     errorInternal: combinedDetail,
     refunded: false
   });
@@ -4177,38 +4650,93 @@ app.post('/api/studio/jobs', requireQizaSession, async (req: Request, res: Respo
   }
 
   try {
-    const upstream = await fetch(`${KEEPS_API_URL}/api/v1/jobs`, {
-      method: 'POST',
-      headers: buildKeepsHeaders({ 'Content-Type': 'application/json' }),
-      body: JSON.stringify(upstreamPayload)
-    });
-
-    const text = await upstream.text();
+    // Only auto-retry 1x if NO billed/queued job_id was returned and the error is safe pre-job transient/5xx.
+    let upstream: globalThis.Response | null = null;
+    let text = '';
     let parsed: Record<string, any> = {};
-    try {
-      parsed = text ? JSON.parse(text) : {};
-    } catch {
-      parsed = {};
+    let jobId = '';
+    let lastErr: unknown = null;
+    let retriesAttempted = 0;
+
+    for (let attempt = 1; attempt <= 2; attempt++) {
+      try {
+        upstream = await fetch(`${KEEPS_API_URL}/api/v1/jobs`, {
+          method: 'POST',
+          headers: buildKeepsHeaders({ 'Content-Type': 'application/json' }),
+          body: JSON.stringify(upstreamPayload)
+        });
+        text = await upstream.text();
+        parsed = parseJsonLoose(text);
+        const rawJob =
+          parsed?.job && typeof parsed.job === 'object' ? parsed.job : parsed?.data?.job || parsed;
+        jobId = typeof rawJob?.id === 'string' ? rawJob.id : '';
+        lastErr = null;
+
+        if (upstream.ok && jobId) {
+          break;
+        }
+        // Never retry if upstream already returned a jobId, non-transient 4xx, or non-retryable category (e.g. UPSTREAM_CAPTCHA_FAILED).
+        const classified = classifyStudioError({
+          status: upstream.status,
+          rawText: text
+        });
+        const isSafePreJobTransient =
+          !jobId &&
+          classified.retryable &&
+          (upstream.status === 502 || upstream.status === 503 || upstream.status === 504);
+        if (!isSafePreJobTransient || attempt >= 2) {
+          break;
+        }
+      } catch (err: any) {
+        upstream = null;
+        lastErr = err;
+        jobId = '';
+        if (attempt >= 2) break;
+      }
+      retriesAttempted += 1;
+      await new Promise((r) => setTimeout(r, 1200));
     }
 
-    const rawJob = parsed?.job && typeof parsed.job === 'object' ? parsed.job : parsed?.data?.job || parsed;
-    const jobId = typeof rawJob?.id === 'string' ? rawJob.id : '';
-
-    if (!upstream.ok || !jobId) {
+    if (lastErr || !upstream || !upstream.ok || !jobId) {
       const refund = await refundLedgerOnce({
         userId: student.user_id,
         ledgerId: deduction.ledgerId
       }).catch(() => ({ refunded: false, balanceAfter: deduction.balanceAfter }));
+      const errStatus = upstream ? (!upstream.ok ? upstream.status : 502) : 502;
       const sanitized = sanitizeStudioError({
         route: 'POST /api/studio/jobs',
         userId: student.user_id,
+        userName: student.name,
+        style: typeof body.style === 'string' ? body.style.trim().slice(0, 80) : undefined,
         jobId: jobId || undefined,
-        status: !upstream.ok ? upstream.status : 502,
-        rawBody: parsed && Object.keys(parsed).length > 0 ? parsed : text || 'Missing job id',
+        status: errStatus,
+        rawBody: lastErr
+          ? undefined
+          : parsed && Object.keys(parsed).length > 0
+          ? parsed
+          : text || 'Missing job id',
+        error: lastErr || undefined,
         refunded: refund.refunded,
-        deductionStatus: refund.refunded ? 'refunded' : 'no_charge_or_already_refunded'
+        deductionStatus: refund.refunded ? 'refunded' : 'no_charge_or_already_refunded',
+        autoRetryAttempted: retriesAttempted > 0,
+        autoRetryCount: retriesAttempted,
+        retryOutcome: retriesAttempted > 0 ? 'failed_after_retry' : undefined
       });
       return res.status(sanitized.httpStatus).json(sanitized.body);
+    }
+
+    const rawJob =
+      parsed?.job && typeof parsed.job === 'object' ? parsed.job : parsed?.data?.job || parsed;
+    if (retriesAttempted > 0) {
+      recordAutoResolvedEvent({
+        route: 'POST /api/studio/jobs',
+        userId: student.user_id,
+        userName: student.name,
+        jobId,
+        category: 'TRANSIENT_NETWORK',
+        autoRetryCount: retriesAttempted,
+        detail: `Create job berhasil setelah ${retriesAttempted}x pre-job auto-retry tanpa kredit ganda.`
+      });
     }
 
     await attachJobIdToLedger(deduction.ledgerId, jobId).catch(() => {});

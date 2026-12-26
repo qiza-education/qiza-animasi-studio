@@ -22,13 +22,15 @@ import {
 } from 'lucide-react';
 import { getStyleDisplayLabel } from '../config/mediaAssets';
 import {
+  fetchAdminBotErrors,
   fetchAdminVideos,
   fetchProtectedStudioVideo,
   getAdminVideoDownloadUrl,
   SessionExpiredError,
+  testAdminTelegramAlert,
   toSafeString
 } from '../services/studioApi';
-import { AdminVideoItem } from '../types';
+import { AdminBotErrorItem, AdminVideoItem } from '../types';
 
 interface AdminVideoLibraryProps {
   onSessionExpired: (message: string) => void;
@@ -53,6 +55,10 @@ export const AdminVideoLibrary: React.FC<AdminVideoLibraryProps> = ({
   onSessionExpired
 }) => {
   const [videos, setVideos] = useState<AdminVideoItem[]>([]);
+  const [botErrors, setBotErrors] = useState<AdminBotErrorItem[]>([]);
+  const [activeTab, setActiveTab] = useState<'videos' | 'errors'>('videos');
+  const [telegramTestMsg, setTelegramTestMsg] = useState('');
+  const [isTestingTelegram, setIsTestingTelegram] = useState(false);
   const [isLoading, setIsLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
 
@@ -84,15 +90,19 @@ export const AdminVideoLibrary: React.FC<AdminVideoLibraryProps> = ({
     setErrorMsg('');
     try {
       const keyToUse = overrideKey !== undefined ? overrideKey : adminKey;
-      const data = await fetchAdminVideos(
-        {
-          status: statusFilter,
-          style: styleFilter,
-          search: searchQuery.trim()
-        },
-        keyToUse
-      );
+      const [data, errData] = await Promise.all([
+        fetchAdminVideos(
+          {
+            status: statusFilter,
+            style: styleFilter,
+            search: searchQuery.trim()
+          },
+          keyToUse
+        ),
+        fetchAdminBotErrors(15, keyToUse).catch(() => ({ errors: [] as AdminBotErrorItem[] }))
+      ]);
       setVideos(data.videos || []);
+      setBotErrors(errData.errors || []);
     } catch (err: any) {
       if (err instanceof SessionExpiredError) {
         onSessionExpired(err.message);
@@ -108,6 +118,21 @@ export const AdminVideoLibrary: React.FC<AdminVideoLibraryProps> = ({
     void loadVideos();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [statusFilter, styleFilter]);
+
+  const handleTestTelegram = async () => {
+    setIsTestingTelegram(true);
+    setTelegramTestMsg('');
+    try {
+      const res = await testAdminTelegramAlert(adminKey);
+      setTelegramTestMsg(
+        res.sent ? `Telegram OK (${res.refId || 'TEST'})` : 'Telegram belum terkonfigurasi.'
+      );
+    } catch (err: any) {
+      setTelegramTestMsg(toSafeString(err?.message ?? err, 'Gagal tes Telegram.'));
+    } finally {
+      setIsTestingTelegram(false);
+    }
+  };
 
   const handleSaveKey = (next: string) => {
     setAdminKey(next);
@@ -200,20 +225,55 @@ export const AdminVideoLibrary: React.FC<AdminVideoLibraryProps> = ({
             </p>
           </div>
 
-          <button
-            type="button"
-            onClick={() => void loadVideos()}
-            disabled={isLoading}
-            className="min-h-[44px] px-4 py-2.5 rounded-2xl bg-indigo-600 hover:bg-indigo-700 text-white font-extrabold text-xs sm:text-sm inline-flex items-center justify-center gap-2 shadow-sm cursor-pointer disabled:opacity-60"
-          >
-            {isLoading ? (
-              <Loader2 className="w-4 h-4 animate-spin" />
-            ) : (
-              <RefreshCw className="w-4 h-4" />
-            )}
-            <span>Refresh Data</span>
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="inline-flex rounded-xl bg-slate-100 p-1">
+              <button
+                type="button"
+                onClick={() => setActiveTab('videos')}
+                className={`px-3 py-1.5 rounded-lg text-xs font-extrabold cursor-pointer ${
+                  activeTab === 'videos' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600'
+                }`}
+              >
+                Video ({videos.length})
+              </button>
+              <button
+                type="button"
+                onClick={() => setActiveTab('errors')}
+                className={`px-3 py-1.5 rounded-lg text-xs font-extrabold cursor-pointer ${
+                  activeTab === 'errors' ? 'bg-white text-rose-700 shadow-xs' : 'text-slate-600'
+                }`}
+              >
+                Error &amp; Recovery ({botErrors.length})
+              </button>
+            </div>
+            <button
+              type="button"
+              onClick={() => void handleTestTelegram()}
+              disabled={isTestingTelegram}
+              className="min-h-[44px] px-3 py-2.5 rounded-2xl bg-emerald-600 hover:bg-emerald-700 text-white font-extrabold text-xs sm:text-sm cursor-pointer disabled:opacity-60"
+            >
+              {isTestingTelegram ? 'Mengirim...' : 'Tes Telegram'}
+            </button>
+            <button
+              type="button"
+              onClick={() => void loadVideos()}
+              disabled={isLoading}
+              className="min-h-[44px] px-4 py-2.5 rounded-2xl bg-indigo-600 hover:bg-indigo-700 text-white font-extrabold text-xs sm:text-sm inline-flex items-center justify-center gap-2 shadow-sm cursor-pointer disabled:opacity-60"
+            >
+              {isLoading ? (
+                <Loader2 className="w-4 h-4 animate-spin" />
+              ) : (
+                <RefreshCw className="w-4 h-4" />
+              )}
+              <span>Refresh Data</span>
+            </button>
+          </div>
         </div>
+        {telegramTestMsg && (
+          <div className="rounded-xl bg-emerald-50 border border-emerald-200 px-3 py-2 text-xs font-bold text-emerald-800">
+            {telegramTestMsg}
+          </div>
+        )}
 
         {/* Filters */}
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 pt-2 border-t border-slate-100">
@@ -317,7 +377,64 @@ export const AdminVideoLibrary: React.FC<AdminVideoLibraryProps> = ({
           </div>
         )}
 
-        {videos.length === 0 && !isLoading ? (
+        {activeTab === 'errors' ? (
+          botErrors.length === 0 ? (
+            <div className="rounded-2xl border border-dashed border-slate-200 p-10 text-center text-sm text-slate-500">
+              Belum ada log error tercatat.
+            </div>
+          ) : (
+            <div className="space-y-2.5">
+              {botErrors.map((err) => (
+                <div
+                  key={err.id}
+                  className="rounded-2xl border border-slate-200 bg-slate-50/70 p-3.5 text-xs space-y-1.5"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center gap-1.5 font-bold">
+                      <span className="px-2 py-0.5 rounded-lg bg-slate-900 text-white font-mono text-[10px]">
+                        {err.ref_id}
+                      </span>
+                      <span
+                        className={`px-2 py-0.5 rounded-lg text-[10px] font-extrabold ${
+                          err.resolution_status === 'resolved_auto'
+                            ? 'bg-emerald-100 text-emerald-800'
+                            : err.resolution_status === 'escalated_telegram'
+                            ? 'bg-rose-100 text-rose-800'
+                            : 'bg-amber-100 text-amber-800'
+                        }`}
+                      >
+                        {err.resolution_status || 'logged'}
+                      </span>
+                      <span className="px-2 py-0.5 rounded-lg bg-white border border-slate-200 text-slate-700 text-[10px]">
+                        {err.category || err.code || 'ERROR'}
+                      </span>
+                      <span className="px-2 py-0.5 rounded-lg bg-white border border-slate-200 text-slate-700 text-[10px]">
+                        Retry: {err.auto_retry_count ?? 0}x
+                      </span>
+                    </div>
+                    <span className="text-[11px] text-slate-500">
+                      {formatDateTimeWib(err.created_at)}
+                    </span>
+                  </div>
+                  <p className="text-[11px] font-semibold text-slate-700">
+                    {err.route || '-'} · {err.user_name || '-'} ({err.creator_id || '-'})
+                    {err.job_id ? ` · job=${err.job_id}` : ''}
+                  </p>
+                  {err.action_hint && (
+                    <p className="text-[11px] text-indigo-700 font-semibold">
+                      Saran: {err.action_hint}
+                    </p>
+                  )}
+                  {err.error_internal && (
+                    <pre className="whitespace-pre-wrap break-words font-mono text-[10px] text-slate-700 bg-white border border-slate-200 rounded-xl p-2">
+                      {err.error_internal}
+                    </pre>
+                  )}
+                </div>
+              ))}
+            </div>
+          )
+        ) : videos.length === 0 && !isLoading ? (
           <div className="py-12 text-center text-sm text-slate-500 font-semibold">
             Belum ada video atau job yang cocok dengan filter ini.
           </div>
